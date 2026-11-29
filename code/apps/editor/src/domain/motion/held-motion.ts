@@ -38,7 +38,8 @@ export function heldEvents(notes:Note[],approach:number,release:number):FingerEv
     // A released finger can clear a later crossed preparation in free air.
     // Do not let fixed 120ms tails turn fast, non-overlapping notes into a
     // simultaneous crossing constraint; musical press/hold times stay fixed.
-    if(a.note.finger!==b.note.finger&&a.note.midiNote!==b.note.midiNote&&gap>0&&
+    // A rounding residue at a shared beat is still a legato boundary.
+    if(a.note.finger!==b.note.finger&&a.note.midiNote!==b.note.midiNote&&gap>1e-9&&
       (a.note.midiNote-b.note.midiNote)*(a.note.finger-b.note.finger)*(a.note.hand==='right'?1:-1)<0) {
       a.release=Math.min(a.release,gap*0.4);b.approach=Math.min(b.approach,gap*0.4);
     }
@@ -86,6 +87,7 @@ export function heldFrame(plan:HeldPlan,hand:Hand,time:number):HandFrame {
   return {position:[...geometry.position],rotation:[0,0,0],lift:0,phase,
     active:active[0]?.note,activeNotes:active.map(e=>e.note),
     targets:active.map(e=>geometry.contacts.find(c=>c.finger===e.note.finger)!.target),
+    heldContacts:geometry.contacts,
     depths,depth:Math.max(0,...depths),curl:0,joints,technique:'held',strikeStyle:'smooth'};
 }
 

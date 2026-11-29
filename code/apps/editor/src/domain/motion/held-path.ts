@@ -11,6 +11,7 @@ import { planChord } from './chords.ts';
 export type HeldPath={times:number[];positions:Vec3[];targets:Vec3[];linear?:boolean;crossings?:{from:number;to:number}[]};
 type Range={low:number;high:number;target:Vec3;hover:number};
 const HOVER=0.018,TRAVEL=0.01;
+const RELAX_TIME=0.18;
 // Reachability depends on geometry, not the onset or length of the note.
 const contactRanges=new Map<string,Range|undefined>();
 const begin=(e:FingerEvent)=>e.note.time-e.approach;
@@ -61,7 +62,7 @@ export function movingHeldFrame(plan:HeldPlan,hand:Hand,time:number):HandFrame {
       const direct=mixPose(endpoint(previous,end),endpoint(next,start),ease(u));
       joints[finger]=mixPose(direct,wait,16*u*u*(1-u)*(1-u));
     } else if(previous!==undefined) {
-      const end=finish(events[previous]);joints[finger]=mixPose(endpoint(previous,end),wait,ease((time-end)/0.18));
+      const end=finish(events[previous]);joints[finger]=mixPose(endpoint(previous,end),wait,ease((time-end)/RELAX_TIME));
     } else if(next!==undefined) {
       const start=begin(events[next]);joints[finger]=mixPose(wait,endpoint(next,start),ease((time-start+0.3)/0.3));
     } else joints[finger]=wait;
@@ -89,11 +90,43 @@ export function movingHeldFrame(plan:HeldPlan,hand:Hand,time:number):HandFrame {
   }
   const depths=active.map(({event})=>fingerStroke(event,time).depth);
   const substituting=active.some(({event})=>event.handoffFrom);
-  const crossing=path.crossings?.some(c=>time>=begin(events[c.from])&&time<finish(events[c.to]));
+  const crossing=path.crossings?.find(c=>time>=begin(events[c.from])&&time<finish(events[c.to]));
+  const crossingFinger=crossing&&events[crossing.from].note.finger!==1
+    ? events[crossing.from].note.finger : crossing&&events[crossing.to].note.finger;
+  let thumbLandingClearance=0;
+  if(crossing&&events[crossing.from].note.finger===4) {
+    const thumb=events[crossing.to].note;
+    if(thumb.finger===1&&!keys[thumb.midiNote-keys[0].midiNote]?.black) {
+      const elapsed=time-thumb.time;
+      thumbLandingClearance=ease((elapsed+0.050)/0.030)*(1-ease((elapsed-0.010)/0.035));
+    }
+  }
+  // Keep the release clearance while the thumb leaves its contact window
+  // and settles, so it does not return through the finger playing next.
+  const releasingThumb=path.crossings?.filter(({from,to})=>
+    events[from].note.finger===4&&events[to].note.finger===1&&
+    !keys[events[to].note.midiNote-keys[0].midiNote]?.black&&
+    time>=end(events[to])&&time<finish(events[to])+RELAX_TIME).at(-1);
+  let thumbReleaseClearance=0;
+  if(releasingThumb) {
+    const thumb=events[releasingThumb.to], finishTime=finish(thumb);
+    const inward=hand==='right'?1:-1;
+    if(!active.some(({event})=>event!==thumb&&event.note.finger===1)) {
+      const nextDepth=Math.max(0,...active.map(({event},i)=>
+        event.note.finger!==1&&(event.note.midiNote-thumb.note.midiNote)*inward>0?depths[i]:0));
+      const lift=fingerStroke(thumb,Math.min(time,finishTime)).height;
+      const raised=Math.max(0,Math.min(1,lift/HOVER));
+      const recovery=1-ease((time-finishTime)/RELAX_TIME);
+      thumbReleaseClearance=nextDepth*raised*Math.sqrt(3-2*raised)*recovery;
+    }
+  }
   return {position,rotation:[0,0,0],lift:0,phase:active.some(({event:e})=>time>=e.note.time&&time<e.note.time+e.note.duration)?'press':
     active.some(({event:e})=>time<e.note.time)?'approach':active.length?'release':'waiting',
     active:active[0]?.event.note,activeNotes:active.map(({event})=>event.note),targets:active.map(({index})=>path.targets[index]),
     depths,depth:Math.max(0,...depths),curl:0,joints,
+    ...(crossingFinger === 3 || crossingFinger === 4 ? { thumbCrossingFinger: crossingFinger } : {}),
+    ...(thumbLandingClearance>0?{thumbLandingClearance}:{}),
+    ...(thumbReleaseClearance>0?{thumbReleaseClearance}:{}),
     technique:substituting?'substitution':crossing?'legato-crossing':'held-travel',strikeStyle:'smooth'};
 }
 

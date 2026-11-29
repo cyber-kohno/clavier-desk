@@ -1,7 +1,7 @@
 import { fingerPoints, curlForDrop, fingers, pointsForPose, restPose } from './fingers.ts';
 import type { Vec3, Hand, Finger, JointPose } from './fingers.ts';
 import { planChord, chordPoses } from './chords.ts';
-import type { ChordPlan } from './chords.ts';
+import type { ChordPlan, Contact } from './chords.ts';
 import { transition } from './movement.ts';
 import type { MotionStyle, TravelStyle } from './movement.ts';
 import { applyScale } from './scale-motion.ts';
@@ -244,7 +244,7 @@ const groupAnchor=(group:Group,atEnd=false)=>group.held?.path?
   [...(atEnd?group.held.path.positions.at(-1)!:group.held.path.positions[0])] as Vec3:
   group.glissando ? sweepAnchor(atEnd?group.notes.at(-1)!:group.notes[0],atEnd?groupEnd(group):group.notes[0].time,HOVER) :
   group.plan ? [...group.plan.position] as Vec3 : anchor(group.notes[0]);
-export type HandFrame={position:Vec3; rotation:Vec3; lift:number; phase:'waiting'|'travel'|'approach'|'press'|'release'; active:Note|undefined; activeNotes:Note[]; targets:Vec3[]; depth:number; depths?:number[]; curl:number; joints:Record<Finger,JointPose>; technique?:'scale'|'thumb-under'|'finger-over'|'held'|'held-travel'|'legato-crossing'|'substitution'|'glissando'; strikeStyle?:StrikeStyle; wristMotion?:boolean;forearmGuide?:Vec3};
+export type HandFrame={position:Vec3; rotation:Vec3; lift:number; phase:'waiting'|'travel'|'approach'|'press'|'release'; active:Note|undefined; activeNotes:Note[]; targets:Vec3[]; depth:number; depths?:number[]; curl:number; joints:Record<Finger,JointPose>; technique?:'scale'|'thumb-under'|'finger-over'|'held'|'held-travel'|'legato-crossing'|'substitution'|'glissando'; strikeStyle?:StrikeStyle; wristMotion?:boolean;forearmGuide?:Vec3; heldContacts?:readonly Contact[]; thumbCrossingFinger?:3|4; thumbLandingClearance?:number; thumbReleaseClearance?:number};
 export const keyDepth=(frame:HandFrame,midiNote:number)=>Math.max(0,...frame.activeNotes.map((n,i)=>n.midiNote===midiNote?(frame.depths?.[i]??frame.depth):0));
 function sweepAnchor(note:Note,time:number,height:number):Vec3 {
   const step=note.glissando!;

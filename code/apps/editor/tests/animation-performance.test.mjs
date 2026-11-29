@@ -8,11 +8,28 @@ import Plan from '../src/domain/performance/score-playback-plan.ts';
 import { inspectAnimation, animationAudio, ANIMATION_LEAD_IN } from '../src/domain/performance/animation-performance.ts';
 import { generateAnimation, generateAnimationMotion } from '../src/service/playback/animation-generation.ts';
 import { animationSequenceAt, createAnimationTransport } from '../src/service/playback/animation-transport.ts';
-import { evaluate, keyDepth, performancePlanFor, restorePreparedMotion } from '../src/domain/motion/motion.ts';
+import { evaluate, keyDepth, performancePlanFor, prepareMotion, restorePreparedMotion } from '../src/domain/motion/motion.ts';
 import { planChord } from '../src/domain/motion/chords.ts';
 import { keys } from '../src/domain/motion/keyboard.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} != ${b}`);
+
+test('a shared beat retains the ring-to-thumb contact window despite floating-point rounding', () => {
+  for (const hand of ['right', 'left']) {
+    const events = [60, 62, 64, 65, 67, 69].map((midi, i) => ({
+      hand, midiNote: hand === 'right' ? midi : 112 - midi, finger: [1, 2, 3, 4, 1, 2][i],
+      time: 0.4 + i * 0.2, duration: 0.2,
+    }));
+    const { notes } = prepareMotion(events);
+    const approaching = evaluate(notes, 1.18, 'scale', 'connected', 'smooth', true)[hand];
+    assert.equal(approaching.technique, 'legato-crossing');
+    assert.ok(keyDepth(approaching, events[3].midiNote) > 0);
+    assert.ok(approaching.activeNotes.some(event => event.finger === 1));
+    const pressed = evaluate(notes, 1.26, 'scale', 'connected', 'smooth', true)[hand];
+    assert.ok(keyDepth(pressed, events[4].midiNote) > 0);
+  }
+});
+
 function fixture() {
   const project = Factory.create(), data = Measure.create({ cnt: 4, unit: 4 });
   const note = (id, midi, fingering) => ({ id, kind: 'note', value: { type: 'quarter', dots: 0 }, pitches: [{ midi, fingering }] });

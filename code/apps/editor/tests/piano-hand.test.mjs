@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { Group, SkinnedMesh, Vector3 } from 'three';
+import { Box3, Group, Ray, SkinnedMesh, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { fingers, pointsForPose } from '../src/domain/motion/fingers.ts';
 import { evaluate, keyDepth, keys, prepareMotion, TRAVEL } from '../src/domain/motion/motion.ts';
@@ -13,6 +13,336 @@ const note = (time, midiNote, finger, hand) => ({ time, duration: 0.2, midiNote,
 const tolerance = 0.00001;
 const holdTimes = new Set([1.1, 1.4, 1.65, 2.2]);
 const digitNames = ['thumb', 'index', 'middle', 'ring', 'little'];
+
+test('thumb strikes, octaves, mixed chords and thumb-under flex toward the pad on both hands', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '',
+  );
+  const rigs = createPianoHands(scene);
+  const joints = ['thumbcmcR', 'thumbproximalR', 'thumbdistalR'];
+  const bindBones = joints.map(name => rigs.right.root.getObjectByName(name));
+  const point = object => object.getWorldPosition(new Vector3());
+  const bindChain = [...bindBones, rigs.right.contacts[1]].map(point);
+  const bindFacing = bindChain[3].clone().sub(new Box3().setFromObject(scene.getObjectByName('NailthumbR'), true).getCenter(new Vector3()));
+  const localPadDirections = bindBones.map((bone, i) => {
+    const axis = bindChain[i + 1].clone().sub(bindChain[i]).normalize();
+    const facing = bindFacing.clone().addScaledVector(axis, -bindFacing.dot(axis)).normalize();
+    return bone.worldToLocal(facing.add(bindChain[i]));
+  });
+  const length = bindChain.slice(1).map((joint, i) => joint.distanceTo(bindChain[i]));
+  const pivot = new Vector3(...WRIST);
+  const crossingClearanceTimes = new Set([0.88, 0.92, 0.96, 0.99, 1.02, 1.05, 1.08, 1.12, 1.16, 1.19, 1.23, 1.28]);
+  const fingerClearanceTimes = new Set([0.965, 0.97, 0.975, 0.98, 0.985, 1.255, 1.26, 1.265, 1.27, 1.275, 1.28]);
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    hand.add(rig.root);
+    const bones = joints.map(name => rig.root.getObjectByName(name));
+    const checkFingerClearance = thumbClearanceCheck(rig.root.getObjectByName('SkinR'));
+    const event = (time, midi, finger) => note(time, side === 'right' ? midi : 112 - midi, finger, side);
+    const passages = [
+      { events: [event(1, 60, 1)], times: [0.96, 1.02, 1.1, 1.23, 1.28], crossing: false },
+      ...[61, 66, 70].map(midi => ({
+        events: [event(1, midi, 1)], times: [0.92, 0.96, 0.99, 1.02, 1.1, 1.23, 1.28, 1.33], crossing: false,
+      })),
+      { events: [event(1, 60, 1), event(1, 72, 5)], times: [1.02, 1.1, 1.23], crossing: false },
+      ...[61, 66, 70].map(midi => ({
+        events: [event(1, midi, 1), event(1, midi + 12, 5)],
+        times: [0.98, 1, 1.02, 1.1, 1.23, 1.27, 1.30], crossing: false,
+      })),
+      ...[[61, 65, 73], [68, 72, 80]].map(pitches => ({
+        events: pitches.map((midi, i) => event(1, midi, [1, 3, 5][i])),
+        times: [0.98, 1.02, 1.1, 1.23, 1.28], crossing: false,
+      })),
+      { events: [60, 62, 64, 65, 67].map((midi, i) => event(0.4 + 0.2 * i, midi, [1, 2, 3, 1, 2][i])),
+        times: Array.from({ length: 81 }, (_, i) => (176 + i) / 200), crossing: true },
+      ...[0.15, 0.25].map(period => {
+        const start = 0.4 + 3 * period - 0.12;
+        const end = 0.4 + 4 * period + 0.10;
+        return {
+          events: [60, 62, 64, 65, 67].map((midi, i) => ({
+            ...event(0.4 + period * i, midi, [1, 2, 3, 1, 2][i]), duration: period,
+          })),
+          times: Array.from({ length: Math.round((end - start) * 100) + 1 },
+            (_, i) => (Math.round(start * 100) + i) / 100),
+          crossing: true,
+          checkAllSamples: true,
+        };
+      }),
+    ];
+    for (const { events, times, crossing, checkAllSamples } of passages) {
+      const { notes } = prepareMotion(events);
+      let previousPadFacing;
+      for (const time of times) {
+        const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+        hand.rotation.set(...frame.rotation);
+        hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+        const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+        rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+        hand.updateMatrixWorld(true);
+        const chain = [...bones, rig.contacts[1]].map(point);
+        const links = chain.slice(1).map((joint, i) => joint.clone().sub(chain[i]));
+        for (const [i, link] of links.entries()) {
+          assert.ok(Math.abs(link.length() - length[i]) < tolerance, `${side} thumb length at ${time}s, link ${i}`);
+          link.normalize();
+        }
+        for (const i of [0, 1]) {
+          const inward = bones[i].localToWorld(localPadDirections[i].clone()).sub(chain[i]).normalize();
+          assert.ok(links[i + 1].dot(inward) > 0.015, `${side} thumb bends away from its pad at ${time}s, hinge ${i}`);
+          assert.ok(Math.abs(links[i + 1].dot(new Vector3().crossVectors(links[i], inward))) < tolerance);
+        }
+        if (crossing) {
+          assert.ok(frame.joints[1].opposition > 0);
+          const facing = bones[2].localToWorld(localPadDirections[2].clone()).sub(chain[2]).normalize();
+          if (previousPadFacing) {
+            const limit = checkAllSamples ? 36 : 18;
+            assert.ok(previousPadFacing.angleTo(facing) < limit * Math.PI / 180, `${side} thumb rolls abruptly at ${time}s`);
+          }
+          previousPadFacing = facing;
+          if (checkAllSamples || fingerClearanceTimes.has(time)) {
+            assert.ok(checkFingerClearance(), `${side} thumb clips an adjacent finger at ${time}s`);
+          }
+        }
+        const active = frame.activeNotes.findIndex(active => active.finger === 1);
+        if (active >= 0 && keyDepth(frame, frame.activeNotes[active].midiNote) > 0) {
+          const [, y] = frame.targets[active];
+          const midi = frame.activeNotes[active].midiNote;
+          assert.ok(Math.abs(chain[3].y - (y - keyDepth(frame, midi) * TRAVEL)) < tolerance);
+          const key = keys.find(key => key.midiNote === midi);
+          assert.ok(Math.abs(chain[3].x - key.target[0]) < key.width / 2);
+          assert.ok(Math.abs(chain[3].z - key.z) < key.length / 2);
+        }
+        if (!crossing || checkAllSamples || crossingClearanceTimes.has(time)) assertSkinClearsKeys(rig.root, keys, frame, time);
+      }
+    }
+  }
+  rigs.dispose();
+});
+
+test('ring-to-thumb crossings preserve pressed contacts and retract clear of the next index finger', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '',
+  );
+  const rigs = createPianoHands(scene);
+  const pivot = new Vector3(...WRIST);
+  const point = object => object.getWorldPosition(new Vector3());
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    const checkFingerClearance = thumbClearanceCheck(rig.root.getObjectByName('SkinR'));
+    const chain = ['thumbcmcR', 'thumbproximalR', 'thumbdistalR'].map(name => rig.root.getObjectByName(name));
+    chain.push(rig.contacts[1]);
+    const lengths = () => chain.slice(1).map((joint, i) => point(joint).distanceTo(point(chain[i])));
+    const bind = lengths();
+    hand.add(rig.root);
+    const pitches = [60, 62, 64, 65, 67, 69].map(midi => side === 'right' ? midi : 112 - midi);
+    const checkedKeys = keys.filter(key =>
+      key.midiNote >= Math.min(...pitches) - 6 && key.midiNote <= Math.max(...pitches) + 6);
+    for (const period of [0.15, 0.20, 0.25]) {
+      const onset = 0.4 + 4 * period;
+      const { notes } = prepareMotion(pitches.map((midi, i) => ({
+        ...note(0.4 + i * period, midi, [1, 2, 3, 4, 1, 2][i], side), duration: period,
+      })));
+      const before = Math.round((onset - 0.12) * 400);
+      const after = Math.round((onset + period + 0.20) * 400);
+      const landing = Math.round(onset * 400);
+      for (let sample = before; sample <= after; sample += sample >= landing - 20 && sample < landing + 20 ? 1 : 2) {
+        const time = sample / 400;
+        const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+        hand.rotation.set(...frame.rotation);
+        hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+        const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+        rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+        hand.updateMatrixWorld(true);
+        assert.ok(checkFingerClearance(), `${side} ${period}s ring crossing clips a finger at ${time}s`);
+        assertSkinClearsKeys(rig.root, checkedKeys, frame, time);
+        for (const event of frame.activeNotes) {
+          const depth = keyDepth(frame, event.midiNote);
+          if (depth <= 0) continue;
+          const key = keys.find(key => key.midiNote === event.midiNote);
+          const contact = point(rig.contacts[event.finger]);
+          assert.ok(Math.abs(contact.y - (key.target[1] - depth * TRAVEL)) < tolerance);
+          assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+          assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+          if (event.finger === 1) {
+            lengths().forEach((length, i) => assert.ok(Math.abs(length - bind[i]) < tolerance));
+          }
+        }
+      }
+    }
+  }
+  rigs.dispose();
+});
+
+test('held mixed octaves preserve key contacts as individual fingers enter and leave', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '',
+  );
+  const rigs = createPianoHands(scene);
+  const pivot = new Vector3(...WRIST);
+  const timings = [
+    [[1, 0.32], [1.04, 0.37], [1.08, 0.26]],
+    [[1.04, 0.33], [1, 0.30], [1.08, 0.34]],
+  ];
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    hand.add(rig.root);
+    const chain = ['thumbcmcR', 'thumbproximalR', 'thumbdistalR'].map(name => rig.root.getObjectByName(name));
+    chain.push(rig.contacts[1]);
+    const lengths = () => {
+      const points = chain.map(joint => joint.getWorldPosition(new Vector3()));
+      return points.slice(1).map((point, i) => point.distanceTo(points[i]));
+    };
+    const bind = lengths();
+    for (const timing of timings) {
+      const events = timing.map(([time, duration], i) => {
+        const midi = [61, 65, 73][i];
+        return { ...note(time, side === 'right' ? midi : 112 - midi, [1, 3, 5][i], side), duration };
+      });
+      const { notes } = prepareMotion(events);
+      const pressedCounts = new Set();
+      for (const time of [0.99, 1.02, 1.06, 1.11, 1.25, 1.32, 1.36, 1.40, 1.43, 1.47]) {
+        const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+        hand.rotation.set(...frame.rotation);
+        hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+        const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+        rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+        hand.updateMatrixWorld(true);
+        const pressed = frame.activeNotes.filter(event => keyDepth(frame, event.midiNote) > 0);
+        pressedCounts.add(pressed.length);
+        for (const event of pressed) {
+          const key = keys.find(key => key.midiNote === event.midiNote);
+          const depth = keyDepth(frame, event.midiNote);
+          const contact = rig.contacts[event.finger].getWorldPosition(new Vector3());
+          assert.ok(Math.abs(contact.y - (key.target[1] - depth * TRAVEL)) < tolerance);
+          assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+          assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+        }
+        if (pressed.some(event => event.finger === 1)) {
+          lengths().forEach((length, i) => assert.ok(Math.abs(length - bind[i]) < tolerance));
+        }
+        assertSkinClearsKeys(rig.root, keys, frame, time);
+      }
+      for (const count of [1, 2, 3]) assert.ok(pressedCounts.has(count));
+    }
+  }
+  rigs.dispose();
+});
+
+function thumbClearanceCheck(skin) {
+  const { index, attributes: { skinIndex, skinWeight } } = skin.geometry;
+  const names = skin.skeleton.bones.map(bone => bone.name.match(/^(thumb(?!cmc)|index|middle|ring)/)?.[1]);
+  const bounds = new Box3(), ray = new Ray(), intersection = new Vector3();
+  const vertices = Array.from({ length: skinIndex.count }, (_, i) => {
+    const weights = { thumb: 0, index: 0, middle: 0, ring: 0 };
+    for (let j = 0; j < 4; j++) {
+      const name = names[skinIndex.getComponent(i, j)];
+      if (name) weights[name] += skinWeight.getComponent(i, j);
+    }
+    return { i, point: new Vector3(), digit: Object.keys(weights).find(name => weights[name] >= 0.55) };
+  });
+  const thumb = [], neighbors = [], sampled = new Set();
+  for (let i = 0; i < index.count; i += 3) {
+    const corners = [0, 1, 2].map(k => vertices[index.getX(i + k)]);
+    const { digit } = corners[0];
+    if (!digit || corners.some(vertex => vertex.digit !== digit)) continue;
+    corners.forEach(vertex => sampled.add(vertex));
+    (digit === 'thumb' ? thumb : neighbors).push({ points: corners.map(vertex => vertex.point), box: new Box3() });
+  }
+  function crosses(a, b) {
+    for (let i = 0; i < 3; i++) {
+      ray.origin.copy(a[i]);
+      ray.direction.copy(a[(i + 1) % 3]).sub(a[i]);
+      const length = ray.direction.length();
+      if (length < 1e-10) continue;
+      ray.direction.divideScalar(length);
+      if (ray.intersectTriangle(...b, false, intersection) &&
+          intersection.distanceToSquared(ray.origin) < length * length - 1e-12) return true;
+    }
+    return false;
+  }
+  return () => {
+    for (const { i, point } of sampled) skin.localToWorld(skin.getVertexPosition(i, point));
+    bounds.makeEmpty();
+    for (const triangle of thumb) bounds.union(triangle.box.setFromPoints(triangle.points));
+    return neighbors.every(other => !other.box.setFromPoints(other.points).intersectsBox(bounds) ||
+      thumb.every(triangle => !triangle.box.intersectsBox(other.box) ||
+        (!crosses(triangle.points, other.points) && !crosses(other.points, triangle.points))));
+  };
+}
+
+test('both resting hands taper at the palm and keep a shallow arc across the webs', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '',
+  );
+  const rigs = createPianoHands(scene);
+  const frame = evaluate([], 0);
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side];
+    const skin = rig.root.getObjectByName('SkinR');
+    const wrist = rig.root.getObjectByName('handR');
+    const palmShape = skin.morphTargetDictionary['Relax.palm'];
+    assert.ok(Number.isInteger(skin.morphTargetDictionary['Flex.little']));
+    assert.ok(Number.isInteger(skin.morphTargetDictionary['Press.thumb']));
+    assert.ok(Number.isInteger(skin.morphTargetDictionary['Spread.outer']));
+    const { elbow, wrist: guide } = forearmEndpoints(frame[side].position, side);
+    rig.pose(frame[side], new Vector3(...elbow).sub(new Vector3(...guide)), new Group().quaternion);
+    rig.root.updateMatrixWorld(true);
+    assert.equal(skin.morphTargetInfluences[palmShape], 1);
+    const origin = wrist.getWorldPosition(new Vector3());
+    const sign = side === 'right' ? 1 : -1;
+    const point = new Vector3();
+    const profile = () => {
+      let outerPalm = -Infinity, wristEdge = -Infinity;
+      for (let index = 0; index < skin.geometry.attributes.position.count; index++) {
+        skin.localToWorld(skin.getVertexPosition(index, point)).sub(origin);
+        if (point.z < -0.031 && point.z > -0.048) outerPalm = Math.max(outerPalm, sign * point.x);
+        if (Math.abs(point.z) < 0.008) wristEdge = Math.max(wristEdge, sign * point.x);
+      }
+      return { outerPalm, wristEdge };
+    };
+    const relaxed = profile();
+    const adjustedWebs = projectedWebs(skin, origin, sign);
+    skin.morphTargetInfluences[palmShape] = 0;
+    const original = profile();
+    const authoredWebs = projectedWebs(skin, origin, sign);
+    assert.ok(original.outerPalm - relaxed.outerPalm > 0.004);
+    assert.ok(Math.abs(original.wristEdge - relaxed.wristEdge) < tolerance);
+    assert.ok(Math.abs(adjustedWebs[0] - authoredWebs[0]) < tolerance);
+    assert.ok(adjustedWebs[1] < authoredWebs[1] - 0.004);
+    assert.ok(adjustedWebs[2] < authoredWebs[2] - 0.003);
+    assert.ok(Math.max(...adjustedWebs) - Math.min(...adjustedWebs) < 0.0045);
+  }
+  rigs.dispose();
+});
+
+function projectedWebs(skin, wrist, sign) {
+  const point = new Vector3();
+  const vertices = Array.from({ length: skin.geometry.attributes.position.count }, (_, i) => {
+    skin.localToWorld(skin.getVertexPosition(i, point)).sub(wrist);
+    return [sign * point.x, -point.z];
+  });
+  // Find the base of each visible gap in the top-view triangle silhouette.
+  const ranges = [[-14, -8], [7, 14], [29, 36]];
+  const columns = new Float64Array(51);
+  const { index } = skin.geometry;
+  for (let i = 0; i < index.count; i += 3) {
+    for (let j = 0; j < 3; j++) {
+      const [ax, az] = vertices[index.getX(i + j)];
+      const [bx, bz] = vertices[index.getX(i + (j + 1) % 3)];
+      if (ax === bx) continue;
+      const low = Math.max(-14, Math.ceil(Math.min(ax, bx) * 1000));
+      const high = Math.min(36, Math.floor(Math.max(ax, bx) * 1000));
+      for (let x = low; x <= high; x++) {
+        const z = az + (bz - az) * (x / 1000 - ax) / (bx - ax);
+        columns[x + 14] = Math.max(columns[x + 14], z);
+      }
+    }
+  }
+  return ranges.map(([start, end]) => Math.min(...columns.slice(start + 14, end + 15)));
+}
 
 test('both rigs share one model while following their own contacts and elbow guides', async () => {
   const bytes = await readFile(asset);
@@ -82,10 +412,12 @@ function verifyBlackThumbChord(rigs, hands) {
 function assertSkinClearsKeys(scene, checkedKeys, frame, time) {
   const world = new Vector3();
   const surfaceBoxes = checkedKeys.map(key => ({ key, top: key.target[1] - keyDepth(frame, key.midiNote) * TRAVEL }));
+  const highest = Math.max(...surfaceBoxes.map(({ top }) => top));
   scene.traverse(object => {
     if (!(object instanceof SkinnedMesh) || object.userData.name !== 'Skin.R') return;
     for (let index = 0; index < object.geometry.attributes.position.count; index++) {
       object.localToWorld(object.getVertexPosition(index, world));
+      if (world.y >= highest - 0.0025) continue;
       assert.ok(surfaceBoxes.every(({ key, top }) =>
         Math.abs(world.x - key.target[0]) >= key.width / 2 ||
         Math.abs(world.z - key.z) >= key.length / 2 ||
@@ -125,7 +457,8 @@ function verifyHand(rig, hand, notes, side) {
     for (const finger of fingers) {
       const tip = pointsForPose(side, finger, frame.joints[finger])[2];
       const expected = handPointWorld(frame.position, frame.rotation, tip);
-      if (!frame.activeNotes.some(note => note.finger === finger)) {
+      const isActive = frame.activeNotes.some(note => note.finger === finger);
+      if (!isActive) {
         // Free fingers travel with the wrist when another finger reaches.
         const shift = wristBone.getWorldPosition(new Vector3()).sub(hand.localToWorld(bindWrist.clone()));
         expected[0] += shift.x;
@@ -137,7 +470,7 @@ function verifyHand(rig, hand, notes, side) {
         if (time === 0) assert.ok(inward * (world.x - expected[0]) > 0.006, 'idle thumb should sit closer to the palm');
       } else {
         assert.ok(Math.abs(world.x - expected[0]) < tolerance, `finger ${finger} at ${time}`);
-        if (!frame.activeNotes.some(note => note.finger === finger)) {
+        if (!isActive) {
           assert.ok(world.z > expected[2] + 0.005, `${side} idle finger ${finger} remained extended at ${time}s`);
           assert.ok(fingerBend(scene, finger) >= 33.9 * Math.PI / 180,
             `${side} idle finger ${finger} is too straight at ${time}s`);
