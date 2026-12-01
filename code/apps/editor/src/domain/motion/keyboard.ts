@@ -11,6 +11,9 @@ export const keys=Array.from({length:88},(_,index)=>{
     width:WIDTH*(black?0.58:0.96),height:black?0.024:0.018,length:black?0.087:0.15,z:black?-0.043:-0.01};
 });
 export type Key=typeof keys[number];
+const blackKey=keys.find(key=>key.black)!;
+export const BLACK_KEY_FRONT=blackKey.z+blackKey.length/2;
+export const FRONT_WHITE_PAD_DEPTH=BLACK_KEY_FRONT+0.014;
 const blackKeys=keys.filter(key=>key.black).map(key=>({
   key,left:key.target[0]-key.width/2,right:key.target[0]+key.width/2,
 }));

@@ -1,13 +1,17 @@
 import { fingers, pointsForPose, restPose, solveFinger, specs, spreadLimits } from './fingers.ts';
 import type { Hand, Finger, Vec3, JointPose } from './fingers.ts';
-import { keys, contactRange, clearsBlackKeys } from './keyboard.ts';
-export type Contact = {finger:Finger; midiNote:number; target:Vec3; preparationHeight?:number};
+import { keys, contactRange, clearsBlackKeys, FRONT_WHITE_PAD_DEPTH } from './keyboard.ts';
+export type Contact = {finger:Finger; midiNote:number; target:Vec3; preparationHeight?:number; spreadRange?:readonly [number,number]; minimumDepth?:number};
 export type ChordPlan = {position:Vec3; contacts:Contact[]; hoverHeight?:number; idleJoints?:Partial<Record<Finger,JointPose>>};
 export const WHITE_CONTACT_BACK=0.008,WHITE_CONTACT_FRONT=0.05;
+const MIN_FRONT_WHITE_REACH=0.033;
 const CHORD_CACHE_LIMIT=512;
 const chordCache=new Map<string,ChordPlan>();
+export function solveContact(hand:Hand,contact:Contact,target:Vec3) {
+  return solveFinger(hand,contact.finger,target,false,undefined,contact.spreadRange);
+}
 export function chordPoses(plan:ChordPlan,hand:Hand,lift:number):JointPose[]|undefined {
-  const poses=plan.contacts.map(c=>solveFinger(hand,c.finger,c.target.map((v,i)=>v-plan.position[i]+(i===1?(lift>0&&plan.hoverHeight?lift*(c.preparationHeight??plan.hoverHeight)/plan.hoverHeight:lift):0)) as Vec3));
+  const poses=plan.contacts.map(c=>solveContact(hand,c,c.target.map((v,i)=>v-plan.position[i]+(i===1?(lift>0&&plan.hoverHeight?lift*(c.preparationHeight??plan.hoverHeight)/plan.hoverHeight:lift):0)) as Vec3));
   if(poses.some(p=>!p))return;
   return poses as JointPose[];
 }
@@ -78,6 +82,20 @@ function findChordPlan(hand:Hand,contacts:Contact[],hover:number,travel:number):
         });
         const octavePlan=searchChord(hand,octave,hover,travel,true)??searchChord(hand,octave,hover,travel,true,0.0025);
         if(octavePlan)return octavePlan;
+        // With an inner white key a minor third from the fifth finger, the
+        // thumb and middle finger can open further while retaining the octave.
+        const thumb=octave.find(c=>c.finger===1);
+        const middle=octave.find(c=>c.finger===3);
+        const little=octave.find(c=>c.finger===5);
+        if(octave.length===3&&thumb&&middle&&little&&Math.abs(thumb.midiNote-little.midiNote)===12&&
+          (middle.midiNote-thumb.midiNote)*(hand==='right'?1:-1)===9) {
+          for(const positions of [inset,octave]) {
+            const opened=positions.map((contact):Contact=>contact.finger===1?{...contact,spreadRange:[-0.4,0.70]}:
+              contact.finger===3?{...contact,spreadRange:[-0.70,0.55]}:contact);
+            const plan=searchChord(hand,opened,hover,travel,true)??searchChord(hand,opened,hover,travel,true,0.0025);
+            if(plan)return plan;
+          }
+        }
       }
     }
   }
@@ -93,8 +111,8 @@ function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,che
   // outer bound. The stroke search still checks depth, curl and clearance.
   const handSign=hand==='right'?1:-1;
   let minPalm=-Infinity,maxPalm=Infinity;
-  for(const {finger,target} of ordered) {
-    const spec=specs[finger], [minSpread,maxSpread]=spreadLimits(finger);
+  for(const {finger,target,spreadRange} of ordered) {
+    const spec=specs[finger], [minSpread,maxSpread]=spreadRange??spreadLimits(finger);
     const length=spec.lengths[0]+spec.lengths[1];
     const minTip=spec.x-Math.max(0,Math.sin(spec.spread+maxSpread))*length;
     const maxTip=spec.x-Math.min(0,Math.sin(spec.spread+minSpread))*length;
@@ -105,6 +123,9 @@ function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,che
   const rest=ordered.map(c=>pointsForPose(hand,c.finger,restPose(c.finger)));
   const surfaces=ordered.map(c=>keys.find(k=>k.midiNote===c.midiNote)!);
   const mixed=surfaces.some(k=>k.black),pressed=new Set(ordered.map(c=>c.midiNote));
+  // An outer black-key finger has no rear-pad technique for the inner white
+  // finger. Search the part of the white key that the displayed pad can use.
+  const frontWhiteDyad=ordered.length===2&&!surfaces[0].black&&surfaces[1].black;
   const checkKeys=mixed||checkClearance;
   const mirror=mixed&&hand==='left'?-1:1;
   const centerX=ordered.reduce((sum,c,i)=>sum+c.target[0]-rest[i][0][0],0)/ordered.length;
@@ -141,8 +162,11 @@ function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,che
         // Key tops and contact ranges come from the displayed keyboard geometry.
         const adjusted:Contact[]=[];
         for(const [index,contact] of ordered.entries()) {
-          const [back,standardFront]=mixed?contactRange(surfaces[index],true):[WHITE_CONTACT_BACK,WHITE_CONTACT_FRONT];
+          const [standardBack,standardFront]=mixed?contactRange(surfaces[index],true):[WHITE_CONTACT_BACK,WHITE_CONTACT_FRONT];
+          const back=Math.max(standardBack,contact.minimumDepth??standardBack,
+            frontWhiteDyad&&index===0?FRONT_WHITE_PAD_DEPTH:standardBack);
           const front=standardFront+(allowFrontThumb&&contact.finger===1&&surfaces[index].black?0.006:0);
+          if(back>front)break;
           const preferred=Math.max(back,Math.min(front,position[2]+rest[index][2][2]));
           const depths=flexible?Array.from({length:Math.round((front-back)*1000)+1},(_,i)=>back+i*0.001):[preferred];
           const neutral=restPose(contact.finger);
@@ -150,19 +174,22 @@ function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,che
             pointsForPose(hand,contact.finger,pose).map(p=>p.map((v,i)=>v+position[i]) as Vec3),pressed,Math.max(0,-height));
           let chosen:Contact|undefined,chosenScore=Infinity;
           for(const z of depths) for(const preparationHeight of adaptive?[...new Set([hover,Math.min(hover,0.012),Math.min(hover,0.006),Math.min(hover,0.003),Math.min(hover,0.001)])]:[hover]) {
+            // With adjacent white and black contacts, leave room in front of
+            // the knuckle for the white finger to curl without doubling back.
+            if(frontWhiteDyad&&index===0&&contact.finger!==1&&position[2]+specs[contact.finger].z-z<MIN_FRONT_WHITE_REACH)continue;
             const local:Vec3=[contact.target[0]-position[0],contact.target[1]-position[1]+preparationHeight,z-position[2]];
-            const top=solveFinger(hand,contact.finger,local);
+            const top=solveContact(hand,contact,local);
             if(!top)continue;
             const score=(top.spread-neutral.spread)**2+(top.proximal+0.15)**2+(top.distal+0.1)**2+(hover-preparationHeight)*100;
             // Only a candidate that improves the score can replace the current contact.
             if(score>=chosenScore-(mixed?1e-10:0))continue;
-            const bottom=solveFinger(hand,contact.finger,[local[0],local[1]-preparationHeight-travel,local[2]]);
+            const bottom=solveContact(hand,contact,[local[0],local[1]-preparationHeight-travel,local[2]]);
             if(!bottom||checkKeys&&(!clearAt(top,preparationHeight)||!clearAt(bottom,-travel)))continue;
             let feasible=true;
             const samples=flexible?32:16;
             for(let i=1;i<samples;i++) {
               const height=preparationHeight-(preparationHeight+travel)*i/samples;
-              const pose=solveFinger(hand,contact.finger,[local[0],local[1]-(preparationHeight+travel)*i/samples,local[2]]);
+              const pose=solveContact(hand,contact,[local[0],local[1]-(preparationHeight+travel)*i/samples,local[2]]);
               if(!pose||checkKeys&&!clearAt(pose,height)){feasible=false;break;}
             }
             if(feasible){chosen={...contact,preparationHeight,target:[contact.target[0],contact.target[1],z]};chosenScore=score;}

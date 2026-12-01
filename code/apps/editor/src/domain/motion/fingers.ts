@@ -41,7 +41,8 @@ export function pointsForPose(hand:Hand, finger:Finger, pose:JointPose): [Vec3,V
   return points;
 }
 // Closed-form geometry for this two-segment prototype, with explicit angle limits.
-export function solveFinger(hand:Hand,finger:Finger,target:Vec3,thumbUnder=false,oppositionOverride?:number):JointPose|undefined {
+export function solveFinger(hand:Hand,finger:Finger,target:Vec3,thumbUnder=false,oppositionOverride?:number,
+  spreadRange:readonly [number,number]=spreadLimits(finger)):JointPose|undefined {
   const spec=specs[finger], root=fingerRoot(hand,finger);
   const dx=(target[0]-root[0])*(hand==='right'?1:-1),down=root[1]-target[1];
   const opposition=thumbUnder&&finger===1?(oppositionOverride??Math.max(0,Math.min(1,(root[2]-target[2]-Math.sqrt(Math.max(0,0.046**2-dx**2)))/0.022))):0;
@@ -51,7 +52,7 @@ export function solveFinger(hand:Hand,finger:Finger,target:Vec3,thumbUnder=false
   const spread=Math.atan2(-dx,dz), offset=spread-spec.spread;
   // Opposition for the scale experiment only. Manual splay and dyads keep their limits.
   // This is a geometric thumb swing, not an anatomical joint model.
-  const [ordinaryMin,max]=spreadLimits(finger);
+  const [ordinaryMin,max]=spreadRange;
   const min=thumbUnder&&finger===1 ? -1.9 : ordinaryMin;
   if(offset<min||offset>max)return;
   const radial=Math.hypot(dx,dz),[a,b]=spec.lengths;

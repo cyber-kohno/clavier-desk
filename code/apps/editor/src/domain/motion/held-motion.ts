@@ -1,10 +1,10 @@
 import type { Note, HandFrame } from './motion.ts';
 import { MIN_REATTACK_GAP_SECONDS } from '../theory/performance-timing.ts';
-import { planChord } from './chords.ts';
+import { planChord, solveContact } from './chords.ts';
 import type { ChordPlan } from './chords.ts';
-import { fingers, pointsForPose, solveFinger } from './fingers.ts';
+import { fingers, pointsForPose } from './fingers.ts';
 import type { Hand, JointPose, Vec3 } from './fingers.ts';
-import { keys, clearsBlackKeys } from './keyboard.ts';
+import { keys, clearsBlackKeys, FRONT_WHITE_PAD_DEPTH } from './keyboard.ts';
 import { ease } from './movement.ts';
 import { movingHeldFrame, planHeldPath } from './held-path.ts';
 import type { HeldPath } from './held-path.ts';
@@ -77,7 +77,7 @@ export function heldFrame(plan:HeldPlan,hand:Hand,time:number):HandFrame {
   for(const contact of geometry.contacts) {
     const event=active.find(e=>e.note.finger===contact.finger);
     const height=event?fingerStroke(event,time).height:(contact.preparationHeight??HOVER);
-    const pose=solveFinger(hand,contact.finger,contact.target.map((v,i)=>v-geometry.position[i]+(i===1?height:0)) as Vec3);
+    const pose=solveContact(hand,contact,contact.target.map((v,i)=>v-geometry.position[i]+(i===1?height:0)) as Vec3);
     if(!pose)throw new Error('The held-note finger pose is outside the validated range.');
     joints[contact.finger]=pose;
   }
@@ -107,8 +107,16 @@ export function planHeld(hand:Hand,events:FingerEvent[]):HeldPlan {
   for(let i=1;i<ordered.length;i++)if((ordered[i].midiNote-ordered[i-1].midiNote)*(hand==='right'?1:-1)<=0)
     return planHeldPath(hand,events);
   let geometry:ChordPlan;
-  try {geometry=planChord(hand,ordered.map(n=>({finger:n.finger,midiNote:n.midiNote,target:keys.find(k=>k.midiNote===n.midiNote)!.target})),HOVER,TRAVEL);}
-  catch {return planHeldPath(hand,events);}
+  const blackThumb=ordered.some(n=>n.finger===1&&keys[n.midiNote-keys[0].midiNote]?.black);
+  // An ordinary mixed passage must leave room for the white finger pads in
+  // front of the raised keys. The black-thumb grip can use the gaps behind them.
+  const frontWhiteKeys=ordered.length>=3&&!blackThumb&&ordered.some(n=>keys[n.midiNote-keys[0].midiNote]?.black);
+  try {geometry=planChord(hand,ordered.map(n=>{
+    const key=keys[n.midiNote-keys[0].midiNote];
+    return {finger:n.finger,midiNote:n.midiNote,target:key.target,
+      ...(frontWhiteKeys&&!key.black?{minimumDepth:FRONT_WHITE_PAD_DEPTH}:{})};
+  }),HOVER,TRAVEL);}
+  catch {return planHeldPath(hand,events,frontWhiteKeys);}
   for(const event of events) event.hover=geometry.contacts.find(contact=>contact.finger===event.note.finger)?.preparationHeight??HOVER;
   const used=new Set(ordered.map(n=>n.finger));
   // Fill all free fingers as well, preserving the chord planner's safe pose.

@@ -114,6 +114,36 @@ test('a black-key octave with an inner white note can repeat with both outer fin
   [[58, 67, 70], [58, 67, 70]]);
 });
 
+test('measure 44 can assign a black-key octave with a white note near the fifth finger', () => {
+  const value = type => ({ value: { type, dots: 0 } });
+  const fixed = (midi, fingering) => ({ midi, fingering });
+  const { project, selection } = setup([
+    note('first', [fixed(66, 1), fixed(74, 4)], value('16th')),
+    note('e', [fixed(76, 3)]), note('f-sharp', [fixed(78, 4)]),
+    note('a', [fixed(81, 5)]), note('a-repeat', [fixed(81, 5)], value('16th')),
+    note('white-octave', [fixed(69, 1), fixed(76, 3), fixed(81, 5)], value('quarter')),
+    note('black-octave', [68, 77, 80], value('quarter')),
+  ]);
+  project.outline[0].data.tempo = 103;
+  const next = Measure.create({ unit: 4, cnt: 4 });
+  next.upperStaff.voices[0].elements = [
+    note('following-dyad', [61, 66], value('16th')), note('following-g-sharp', [68], value('16th')),
+    { id: 'following-eighth-rest', kind: 'rest', value: { type: 'eighth', dots: 0 } },
+    { id: 'following-rest', kind: 'rest', value: { type: 'half', dots: 1 } },
+  ];
+  project.outline.push({ id: 'next', type: 'measure', data: next });
+  selection.noteIds.push('following-dyad', 'following-g-sharp');
+  const draft = run(project, selection);
+  assert.deepEqual(draft.assignments.filter(a => a.noteId === 'black-octave')
+    .sort((a, b) => a.pitchIndex - b.pitchIndex).map(a => a.finger), [5, 3, 1]);
+  const inspected = inspectAnimation(Editor.apply(project, selection, draft.assignments));
+  assert.deepEqual(inspected.issues, []);
+  const { notes } = generateAnimation(inspected.performance);
+  const onset = notes.find(event => event.midiNote === 80).time;
+  const frame = evaluate(notes, onset + 0.1).right;
+  assert.deepEqual(frame.activeNotes.map(event => event.midiNote).sort((a, b) => a - b), [68, 77, 80]);
+});
+
 test('a left-hand A-flat octave can use the front of the thumb key', () => {
   const quarter = { value: { type: 'quarter', dots: 0 } };
   const { project, selection } = setup([

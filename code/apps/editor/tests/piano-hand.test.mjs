@@ -231,24 +231,29 @@ test('held mixed octaves preserve key contacts as individual fingers enter and l
 });
 
 function thumbClearanceCheck(skin) {
+  return fingerClearanceCheck(skin, 'thumb', ['index', 'middle', 'ring']);
+}
+
+function fingerClearanceCheck(skin, first, neighborsToCheck) {
   const { index, attributes: { skinIndex, skinWeight } } = skin.geometry;
-  const names = skin.skeleton.bones.map(bone => bone.name.match(/^(thumb(?!cmc)|index|middle|ring)/)?.[1]);
+  const names = skin.skeleton.bones.map(bone => bone.name.match(/^(thumb(?!cmc)|index|middle|ring|little)/)?.[1]);
+  const checked = new Set([first, ...neighborsToCheck]);
   const bounds = new Box3(), ray = new Ray(), intersection = new Vector3();
   const vertices = Array.from({ length: skinIndex.count }, (_, i) => {
-    const weights = { thumb: 0, index: 0, middle: 0, ring: 0 };
+    const weights = { thumb: 0, index: 0, middle: 0, ring: 0, little: 0 };
     for (let j = 0; j < 4; j++) {
       const name = names[skinIndex.getComponent(i, j)];
       if (name) weights[name] += skinWeight.getComponent(i, j);
     }
     return { i, point: new Vector3(), digit: Object.keys(weights).find(name => weights[name] >= 0.55) };
   });
-  const thumb = [], neighbors = [], sampled = new Set();
+  const primary = [], neighbors = [], sampled = new Set();
   for (let i = 0; i < index.count; i += 3) {
     const corners = [0, 1, 2].map(k => vertices[index.getX(i + k)]);
     const { digit } = corners[0];
-    if (!digit || corners.some(vertex => vertex.digit !== digit)) continue;
+    if (!checked.has(digit) || corners.some(vertex => vertex.digit !== digit)) continue;
     corners.forEach(vertex => sampled.add(vertex));
-    (digit === 'thumb' ? thumb : neighbors).push({ points: corners.map(vertex => vertex.point), box: new Box3() });
+    (digit === first ? primary : neighbors).push({ points: corners.map(vertex => vertex.point), box: new Box3() });
   }
   function crosses(a, b) {
     for (let i = 0; i < 3; i++) {
@@ -265,9 +270,9 @@ function thumbClearanceCheck(skin) {
   return () => {
     for (const { i, point } of sampled) skin.localToWorld(skin.getVertexPosition(i, point));
     bounds.makeEmpty();
-    for (const triangle of thumb) bounds.union(triangle.box.setFromPoints(triangle.points));
+    for (const triangle of primary) bounds.union(triangle.box.setFromPoints(triangle.points));
     return neighbors.every(other => !other.box.setFromPoints(other.points).intersectsBox(bounds) ||
-      thumb.every(triangle => !triangle.box.intersectsBox(other.box) ||
+      primary.every(triangle => !triangle.box.intersectsBox(other.box) ||
         (!crosses(triangle.points, other.points) && !crosses(other.points, triangle.points))));
   };
 }
@@ -469,8 +474,14 @@ function verifyHand(rig, hand, notes, side) {
         assert.ok(inward * (world.x - expected[0]) >= -tolerance, `thumb spread at ${time}`);
         if (time === 0) assert.ok(inward * (world.x - expected[0]) > 0.006, 'idle thumb should sit closer to the palm');
       } else {
-        assert.ok(Math.abs(world.x - expected[0]) < tolerance, `finger ${finger} at ${time}`);
+        if (isActive) assert.ok(Math.abs(world.x - expected[0]) < tolerance, `finger ${finger} at ${time}`);
         if (!isActive) {
+          // The rendered rest pose can splay to keep unplayed fingers in order.
+          for (const neighbor of [finger - 1, finger + 1].filter(value => value >= 2 && value <= 5)) {
+            const neighborX = rig.contacts[neighbor].getWorldPosition(new Vector3()).x;
+            assert.ok(inward * Math.sign(neighbor - finger) * (neighborX - world.x) >= -tolerance,
+              `${side} idle finger ${finger} crossed ${neighbor} at ${time}s`);
+          }
           assert.ok(world.z > expected[2] + 0.005, `${side} idle finger ${finger} remained extended at ${time}s`);
           assert.ok(fingerBend(scene, finger) >= 33.9 * Math.PI / 180,
             `${side} idle finger ${finger} is too straight at ${time}s`);
@@ -535,6 +546,341 @@ function proximalPitch(scene, finger) {
   const middle = scene.getObjectByName(`${digit}middleR`).getWorldPosition(new Vector3());
   return Math.asin(middle.sub(base).normalize().y * -1);
 }
+
+test('free fingers flex during the white-key chords in measure 3', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const pivot = new Vector3(...WRIST);
+  const point = object => object.getWorldPosition(new Vector3());
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    hand.add(rig.root);
+    const pitch = midi => side === 'right' ? midi : 112 - midi;
+    const { notes } = prepareMotion([
+      ...[[60, 1], [65, 3], [69, 5]].map(([midi, finger]) => ({ ...note(1, pitch(midi), finger, side), duration: 0.6 })),
+      ...[[62, 2], [67, 4]].map(([midi, finger]) => ({ ...note(1.6, pitch(midi), finger, side), duration: 0.6 })),
+    ]);
+    const skin = rig.root.getObjectByName('SkinR');
+    const adjacentPairs = [['index', 'middle'], ['middle', 'ring'], ['ring', 'little']]
+      .map(([first, second]) => [first, second, fingerClearanceCheck(skin, first, [second])]);
+    const pose = frame => {
+      hand.rotation.set(...frame.rotation);
+      hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+      const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+      rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+      hand.updateMatrixWorld(true);
+    };
+    const checked = keys.filter(key => key.midiNote >= Math.min(pitch(54), pitch(74)) &&
+      key.midiNote <= Math.max(pitch(54), pitch(74)));
+    for (const [strike, free] of [[1, [2, 4]], [1.6, [3, 5]]]) {
+      for (const time of [strike + 0.01, strike + 0.03, strike + 0.12, strike + 0.27]) {
+        const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+        pose(frame);
+        assertSkinClearsKeys(rig.root, checked, frame, time);
+        for (const active of frame.activeNotes) {
+          const depth = keyDepth(frame, active.midiNote);
+          if (!depth) continue;
+          const key = keys.find(key => key.midiNote === active.midiNote);
+          const contact = point(rig.contacts[active.finger]);
+          assert.ok(Math.abs(contact.y - (key.target[1] - depth * TRAVEL)) < tolerance);
+          assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+          assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+        }
+      }
+      const frame = evaluate(notes, strike + 0.12, 'scale', 'connected', 'smooth', true)[side];
+      assert.ok(free.every(finger => frame.activeNotes.every(active => active.finger !== finger)));
+      pose(frame);
+      const followed = free.map(finger => point(rig.contacts[finger]));
+      const followedBend = free.map(finger => fingerBend(rig.root, finger));
+      if (strike === 1) {
+        const middle = point(rig.contacts[3]), ring = point(rig.contacts[4]);
+        assert.ok(Math.abs(ring.x - middle.x) > 0.020, `${side} free ring finger crowds the middle finger`);
+      }
+      // Hold the wrist and planned key surfaces fixed while removing the
+      // pressure that contributes the extra motion of the free fingers.
+      pose({ ...frame, depth: 0, depths: frame.activeNotes.map(() => 0),
+        targets: frame.targets.map(([x, y, z], i) => [x, y - (frame.depths?.[i] ?? frame.depth) * TRAVEL, z]) });
+      for (const [index, finger] of free.entries()) {
+        const staticPad = point(rig.contacts[finger]);
+        assert.ok(followed[index].z > staticPad.z + 0.007 && followed[index].z < staticPad.z + 0.024,
+          `${side} finger ${finger} at ${strike}: pad moved ${followed[index].z-staticPad.z}, technique ${frame.technique}`);
+        assert.ok(followedBend[index] > fingerBend(rig.root, finger) + 5 * Math.PI / 180,
+          `${side} finger ${finger} at ${strike} should visibly flex`);
+      }
+    }
+    for (let sample = 90; sample <= 230; sample++) {
+      const time = sample / 100;
+      pose(evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side]);
+      for (const [first, second, clears] of adjacentPairs) {
+        assert.ok(clears(), `${side} ${first} and ${second} intersect at ${time}s`);
+      }
+    }
+  }
+  rigs.dispose();
+});
+
+test('the E-flat and G dyad from measure 4 keeps both fingers on their own keys', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const pivot = new Vector3(...WRIST);
+  // Measure 4 at quarter note = 120, with the tied dyad sustained for 0.75 s.
+  const passage = [[3.5, 62, 1, 1], [5.25, 63, 2, 0.75], [5.25, 67, 4, 0.75],
+    [6.5, 63, 2, 1], [6.5, 67, 4, 1]];
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    hand.add(rig.root);
+    const pitch = midi => side === 'right' ? midi : 112 - midi;
+    const { notes } = prepareMotion(passage.map(([time, midi, finger, duration]) => ({
+      ...note(time, pitch(midi), finger, side), duration,
+    })));
+    const checked = keys.filter(key => Math.abs(key.midiNote - pitch(65)) <= 8);
+    const point = object => object.getWorldPosition(new Vector3());
+    const chains = [2, 4].map(finger => ['proximal', 'middle', 'distal']
+      .map(part => rig.root.getObjectByName(digitNames[finger - 1] + part + 'R')).concat(rig.contacts[finger]));
+    const links = chain => chain.slice(1).map((joint, i) => point(joint).sub(point(chain[i])));
+    const bind = chains.map(chain => links(chain).map(link => link.length()));
+    const times = [...Array.from({ length: 29 }, (_, i) => (1030 + i) / 200), 5.5, 5.95,
+      ...Array.from({ length: 21 }, (_, i) => (1199 + i) / 200), 6.55, 6.65];
+    for (const time of times) {
+      const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+      hand.rotation.set(...frame.rotation);
+      hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+      const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+      rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+      hand.updateMatrixWorld(true);
+      assertSkinClearsKeys(rig.root, checked, frame, time);
+      for (const active of frame.activeNotes) {
+        const drop = keyDepth(frame, active.midiNote);
+        if (drop <= 0) continue;
+        const key = keys.find(key => key.midiNote === active.midiNote);
+        const contact = point(rig.contacts[active.finger]);
+        assert.ok(Math.abs(contact.y - (key.target[1] - drop * TRAVEL)) < tolerance);
+        assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+        assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+      }
+      const ringDepth = keyDepth(frame, pitch(67));
+      if (ringDepth > 0) {
+        const ring = links(chains[1]);
+        assert.ok(proximalPitch(rig.root, 4) < 15 * Math.PI / 180,
+          `${side} ring proximal link dips during the stroke at ${time}s`);
+        assert.ok(-ring[0].y < 0.010, `${side} ring PIP sinks below its base at ${time}s`);
+      }
+      if (ringDepth >= 1) {
+        const ring = links(chains[1]);
+        const slopes = ring.map(link => Math.atan2(-link.y, -link.z));
+        assert.ok(slopes[0] < slopes[1] && slopes[1] < slopes[2] && slopes[2] < Math.PI / 2);
+        assert.ok(ring[0].angleTo(ring[1]) < Math.PI / 4, `${side} ring finger folds at ${time}s`);
+        for (const [i, chain] of chains.entries()) {
+          const limit = i === 0 ? 0.002 : 0.0001;
+          links(chain).forEach((link, j) => assert.ok(Math.abs(link.length() - bind[i][j]) < limit));
+        }
+      }
+    }
+  }
+  rigs.dispose();
+});
+
+test('measure 2 rejects white-key placements that fold the playing fingers back', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const rig = rigs.right, hand = new Group(), pivot = new Vector3(...WRIST);
+  hand.add(rig.root);
+  const step = 60 / 103 / 4;
+  const passage = [
+    [0, 60, 1, 1], [0, 65, 2, 1], [1, 67, 3, 1], [2, 68, 4, 2], [4, 68, 4, 2],
+    [6, 68, 4, 3], [6, 65, 2, 3], [9, 65, 2, 1],
+  ];
+  const { notes } = prepareMotion(passage.map(([start, midi, finger, length]) => ({
+    ...note(0.6 + start * step, midi, finger, 'right'), duration: length * step * 0.95,
+  })));
+  const chains = digitNames.slice(1).map((name, i) => ['proximal', 'middle', 'distal']
+    .map(part => rig.root.getObjectByName(name + part + 'R')).concat(rig.contacts[i + 2]));
+  const nearbyKeys = keys.filter(key => key.midiNote >= 57 && key.midiNote <= 74);
+  const point = node => node.getWorldPosition(new Vector3());
+  let fullyPressed = 0;
+  for (let sample = -24; sample <= Math.ceil(10 * step * 200); sample++) {
+    const time = 0.6 + sample / 200;
+    const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', false).right;
+    hand.rotation.set(...frame.rotation);
+    hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+    const { elbow, wrist } = forearmEndpoints(frame.position, 'right', frame.forearmGuide);
+    rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+    hand.updateMatrixWorld(true);
+    if (sample >= 4 && sample <= 14) assertSkinClearsKeys(rig.root, nearbyKeys, frame, time);
+    for (const active of frame.activeNotes) {
+      const depth = keyDepth(frame, active.midiNote);
+      if (active.finger > 1) {
+        const positions = chains[active.finger - 2].map(point);
+        const links = positions.slice(1).map((position, i) => position.clone().sub(positions[i]));
+        assert.ok(links[0].dot(links[1]) > 0 && links[1].dot(links[2]) > 0,
+          `finger ${active.finger} folds back at ${time}s`);
+      }
+      if (depth === 0) continue;
+      const key = keys[active.midiNote - 21];
+      const contact = point(rig.contacts[active.finger]);
+      assert.ok(Math.abs(contact.y - (key.target[1] - depth * TRAVEL)) < tolerance);
+      assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+      assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+      if (active.finger === 2 && depth === 1 && time < 0.6 + step) fullyPressed++;
+    }
+  }
+  assert.ok(fullyPressed > 0);
+  rigs.dispose();
+});
+
+test('free fingers retain their lateral order beside mixed-key chords in both hands', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const pivot = new Vector3(...WRIST), point = new Vector3();
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    const sign = side === 'right' ? 1 : -1;
+    hand.add(rig.root);
+    const landmarks = digitNames.slice(1).map((name, i) => ['middle', 'distal']
+      .map(part => rig.root.getObjectByName(name + part + 'R')).concat(rig.contacts[i + 2]));
+    // The ring finger reaches a black key in the first grip. In the second,
+    // the index and ring fingers are free between extended neighbors.
+    for (const chord of [[[59, 1], [68, 4]], [[68, 1], [77, 3], [80, 5]]]) {
+      const { notes } = prepareMotion(chord.map(([midi, finger]) => ({
+        ...note(1, side === 'right' ? midi : 112 - midi, finger, side), duration: 0.3,
+      })));
+      const low = Math.min(...notes.map(note => note.midiNote));
+      const high = Math.max(...notes.map(note => note.midiNote));
+      const nearby = keys.filter(key => key.midiNote >= low - 6 && key.midiNote <= high + 6);
+      for (let sample = -14; sample <= 38; sample++) {
+        const time = 1 + sample / 100;
+        const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+        hand.rotation.set(...frame.rotation);
+        hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+        const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+        rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+        hand.updateMatrixWorld(true);
+        if ([0, 2, 12, 33].includes(sample)) assertSkinClearsKeys(rig.root, nearby, frame, time);
+        for (let i = 1; i < landmarks.length; i++) {
+          for (const [j, outer] of landmarks[i].entries()) {
+            const innerX = landmarks[i - 1][j].getWorldPosition(point).x;
+            assert.ok(sign * (outer.getWorldPosition(point).x - innerX) >= -0.0001,
+              `${side} fingers ${i + 1}/${i + 2} swap order at joint ${j} at ${time}s`);
+          }
+        }
+        for (const active of frame.activeNotes) {
+          const depth = keyDepth(frame, active.midiNote);
+          if (depth === 0) continue;
+          const key = keys[active.midiNote - 21];
+          const contact = rig.contacts[active.finger].getWorldPosition(point);
+          assert.ok(Math.abs(contact.y - (key.target[1] - depth * TRAVEL)) < tolerance);
+          assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+          assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+        }
+      }
+    }
+  }
+  rigs.dispose();
+});
+
+test('the last two chords of measure 44 keep the hand clear of adjacent keys', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const rig = rigs.right, hand = new Group(), pivot = new Vector3(...WRIST);
+  hand.add(rig.root);
+  const beat = 60 / 103;
+  const first = 1 + 2 * beat, last = first + beat, next = last + beat;
+  const passage = [
+    [first - beat / 4, 81, 5, beat / 4 - 0.010],
+    ...[[69, 1], [76, 3], [81, 5]].map(([midi, finger]) => [first, midi, finger, beat * 0.95]),
+    ...[[68, 1], [77, 3], [80, 5]].map(([midi, finger]) => [last, midi, finger, beat * 0.95]),
+    [next, 61, 1, beat * 0.95 / 4], [next, 66, 2, beat * 0.95 / 4],
+    [next + beat / 4, 68, 4, beat * 0.95 / 4],
+  ];
+  const { notes } = prepareMotion(passage.map(([time, midi, finger, duration]) => ({
+    ...note(time, midi, finger, 'right'), duration,
+  })));
+  const checked = keys.filter(key => key.midiNote >= 60 && key.midiNote <= 88);
+  const chains = [1, 3, 5].map(finger => (finger === 1 ? ['cmc', 'proximal', 'distal'] : ['proximal', 'middle', 'distal'])
+    .map(part => rig.root.getObjectByName(digitNames[finger - 1] + part + 'R')).concat(rig.contacts[finger]));
+  const point = object => object.getWorldPosition(new Vector3());
+  const lengths = chain => chain.slice(1).map((joint, i) => point(joint).distanceTo(point(chain[i])));
+  const bind = chains.map(lengths);
+  for (let sample = -28; sample <= Math.round((beat * 0.95 + 0.16) * 200); sample++) {
+    const time = last + sample / 200;
+    const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true).right;
+    hand.rotation.set(...frame.rotation);
+    hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+    const { elbow, wrist } = forearmEndpoints(frame.position, 'right', frame.forearmGuide);
+    rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+    hand.updateMatrixWorld(true);
+    assertSkinClearsKeys(rig.root, checked, frame, time);
+    if (sample >= 12 && sample <= 100) {
+      assert.equal(frame.activeNotes.length, 3);
+      for (const active of frame.activeNotes) {
+        const key = checked.find(key => key.midiNote === active.midiNote);
+        const contact = point(rig.contacts[active.finger]);
+        assert.ok(Math.abs(contact.y - (key.target[1] - keyDepth(frame, active.midiNote) * TRAVEL)) < tolerance);
+        assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+        assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+      }
+      chains.forEach((chain, i) => lengths(chain).forEach((length, j) => {
+        assert.ok(Math.abs(length - bind[i][j]) < 0.001, `finger ${i} link length changed at ${time}s`);
+      }));
+    }
+  }
+  rigs.dispose();
+});
+
+test('an inner white finger curls progressively beside a black-key strike', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const pivot = new Vector3(...WRIST);
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    hand.add(rig.root);
+    const chain = ['middleproximalR', 'middlemiddleR', 'middledistalR']
+      .map(name => rig.root.getObjectByName(name)).concat(rig.contacts[3]);
+    const point = object => object.getWorldPosition(new Vector3());
+    const segments = () => chain.slice(1).map((joint, i) => point(joint).sub(point(chain[i])));
+    const bind = segments().map(segment => segment.length());
+    for (const pitches of [[61, 64, 67], [61, 64, 69], [66, 71, 74]]) {
+      const midi = pitches.map(value => side === 'right' ? value : 112 - value);
+      const { notes } = prepareMotion(midi.map((value, i) => ({ ...note(1, value, [2, 3, 5][i], side), duration: 0.3 })));
+      const checked = keys.filter(key => key.midiNote >= Math.min(...midi) - 4 && key.midiNote <= Math.max(...midi) + 4);
+      for (const time of [0.94, 0.98, 1, 1.02, 1.04, 1.06, 1.10, 1.30, 1.33, 1.37, 1.42]) {
+        const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+        hand.rotation.set(...frame.rotation);
+        hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+        const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+        rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+        hand.updateMatrixWorld(true);
+        for (const active of frame.activeNotes) {
+          const depth = keyDepth(frame, active.midiNote);
+          if (depth <= 0) continue;
+          const key = keys.find(key => key.midiNote === active.midiNote);
+          const contact = point(rig.contacts[active.finger]);
+          assert.ok(Math.abs(contact.y - (key.target[1] - depth * TRAVEL)) < tolerance);
+          assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+          assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+        }
+        if (time >= 1.04 && time <= 1.3) {
+          const links = segments();
+          if (keyDepth(frame, midi[1]) >= 1) {
+            links.forEach((link, i) => assert.ok(Math.abs(link.length() - bind[i]) < 0.0001,
+              `${side} ${midi.join('/')} link ${i} changes length at ${time}s`));
+          }
+          const pitch = links.map(link => Math.atan2(-link.y, -link.z));
+          assert.ok(pitch[0] > 0 && pitch[0] < Math.PI / 6 && pitch[0] < pitch[1] &&
+            pitch[1] < pitch[2] && pitch[2] < Math.PI / 2, `${side} middle finger folds at ${time}s`);
+        }
+        assertSkinClearsKeys(rig.root, checked, frame, time);
+      }
+    }
+  }
+  rigs.dispose();
+});
 
 test('right-hand reaches use measured link lengths and independent knuckle correctives', async () => {
   const bytes = await readFile(asset);

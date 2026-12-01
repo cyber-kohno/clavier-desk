@@ -1,0 +1,409 @@
+{
+  "outline": [
+    {
+      "id": "initial-values",
+      "type": "init",
+      "data": {
+        "keySignature": {
+          "fifths": 0
+        },
+        "timeSignature": {
+          "unit": 4,
+          "cnt": 4
+        },
+        "tempo": 100
+      }
+    },
+    {
+      "id": "section-0",
+      "type": "section",
+      "data": {
+        "name": "section0"
+      }
+    },
+    {
+      "id": "measure-3",
+      "type": "measure",
+      "data": {
+        "length": {
+          "unit": 4,
+          "cnt": 4
+        },
+        "upperStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "note-1",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 60,
+                      "fingering": 1
+                    }
+                  ]
+                },
+                {
+                  "id": "note-2",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 62,
+                      "fingering": 2
+                    }
+                  ]
+                },
+                {
+                  "id": "note-3",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 64,
+                      "fingering": 3
+                    }
+                  ]
+                },
+                {
+                  "id": "note-4",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 65,
+                      "fingering": 4
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "lowerStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-ecb8e901-9d08-4c3f-8b7e-22183fa61ae5",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "pedalEvents": []
+      }
+    },
+    {
+      "id": "measure-2",
+      "type": "measure",
+      "data": {
+        "length": {
+          "unit": 4,
+          "cnt": 4
+        },
+        "upperStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "note-5",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 67,
+                      "fingering": 5
+                    }
+                  ]
+                },
+                {
+                  "id": "note-6",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 65,
+                      "fingering": 4
+                    }
+                  ]
+                },
+                {
+                  "id": "note-7",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 64,
+                      "fingering": 3
+                    }
+                  ]
+                },
+                {
+                  "id": "note-8",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 62,
+                      "fingering": 2
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "lowerStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-8e23e0e1-7992-46f4-9f33-a0697a6ad24f",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "pedalEvents": []
+      }
+    },
+    {
+      "id": "measure-1",
+      "type": "measure",
+      "data": {
+        "length": {
+          "unit": 4,
+          "cnt": 4
+        },
+        "upperStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "note-9",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 60,
+                      "fingering": 1
+                    }
+                  ]
+                },
+                {
+                  "id": "rest-3e1f3d18-9743-49a1-94e4-7b51408665d9",
+                  "kind": "rest",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  }
+                },
+                {
+                  "id": "note-10",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 69,
+                      "fingering": 5
+                    },
+                    {
+                      "midi": 65,
+                      "fingering": 3
+                    },
+                    {
+                      "midi": 60,
+                      "fingering": 1
+                    }
+                  ]
+                },
+                {
+                  "id": "note-11",
+                  "kind": "note",
+                  "value": {
+                    "type": "quarter",
+                    "dots": 0
+                  },
+                  "pitches": [
+                    {
+                      "midi": 67,
+                      "fingering": 4
+                    },
+                    {
+                      "midi": 62,
+                      "fingering": 2
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "lowerStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-4e791abc-9f51-40eb-a4d8-7b79c599a21d",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "pedalEvents": []
+      }
+    },
+    {
+      "id": "measure-6",
+      "type": "measure",
+      "data": {
+        "length": {
+          "unit": 4,
+          "cnt": 4
+        },
+        "upperStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-7f5896fe-a329-41c9-b5aa-b80bfb0a33a5",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "lowerStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-e234c0da-858d-4ea5-8f2b-2ed77aec3cff",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "pedalEvents": []
+      }
+    },
+    {
+      "id": "measure-5",
+      "type": "measure",
+      "data": {
+        "length": {
+          "unit": 4,
+          "cnt": 4
+        },
+        "upperStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-efeaac37-f563-4460-b4f9-babc5bc4c67d",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "lowerStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-825d7a78-255a-46ea-884e-477b9f9858d8",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "pedalEvents": []
+      }
+    },
+    {
+      "id": "measure-4",
+      "type": "measure",
+      "data": {
+        "length": {
+          "unit": 4,
+          "cnt": 4
+        },
+        "upperStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-3092e6fd-eb70-4a82-be5d-61b2cc18b20c",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "lowerStaff": {
+          "voices": [
+            {
+              "id": "voice-0",
+              "elements": [
+                {
+                  "id": "rest-88504e00-aac9-456a-ae25-e51b90f60fe3",
+                  "kind": "measure-rest"
+                }
+              ]
+            }
+          ]
+        },
+        "pedalEvents": []
+      }
+    }
+  ]
+}

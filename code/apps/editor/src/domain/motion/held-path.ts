@@ -1,6 +1,6 @@
 import { fingers, pointsForPose, restPose, solveFinger } from './fingers.ts';
 import type { Finger, Hand, JointPose, Vec3 } from './fingers.ts';
-import { keys, contactRange, clearsBlackKeys } from './keyboard.ts';
+import { keys, contactRange, clearsBlackKeys, FRONT_WHITE_PAD_DEPTH } from './keyboard.ts';
 import { ease } from './movement.ts';
 import { fingerStroke } from './held-motion.ts';
 import type { FingerEvent, HeldPlan } from './held-motion.ts';
@@ -211,7 +211,7 @@ function pathClear(plan:HeldPlan,hand:Hand):boolean {
   return true;
 }
 
-export function planHeldPath(hand:Hand,events:FingerEvent[]):HeldPlan {
+export function planHeldPath(hand:Hand,events:FingerEvent[],frontWhiteKeys=false):HeldPlan {
   const crossings:{from:number;to:number}[]=[];
   for(let i=0;i<events.length;i++)for(let j=i+1;j<events.length;j++) {
     const a=events[i],b=events[j];
@@ -225,11 +225,14 @@ export function planHeldPath(hand:Hand,events:FingerEvent[]):HeldPlan {
   }
   // Substituting fingers use distinct depths on the same key, rather than
   // assigning both fingertips the same point. Longer fingers take the rear.
-  const zones=events.map(e=>{
+  const minimumDepths=events.map(({note})=>frontWhiteKeys&&!keys[note.midiNote-keys[0].midiNote]?.black
+    ? FRONT_WHITE_PAD_DEPTH : undefined);
+  const zones=events.map((e,i):[number,number]|undefined=>{
     const peers=[...new Set([e.note.finger,...events.filter(p=>p.handoffFrom===e.note||e.handoffFrom===p.note).map(p=>p.note.finger)])]
       .sort((a,b)=>{const length=(f:Finger)=>{const p=pointsForPose(hand,f,restPose(f));return Math.hypot(...p[2].map((v,i)=>v-p[0][i]));};return length(b)-length(a)||a-b;});
-    if(peers.length<2)return;
-    const key=keys.find(k=>k.midiNote===e.note.midiNote)!,center=key.target[2]+(peers.indexOf(e.note.finger)-(peers.length-1)/2)*0.018;
+    const key=keys[e.note.midiNote-keys[0].midiNote];
+    if(peers.length<2)return minimumDepths[i]===undefined?undefined:[minimumDepths[i],Infinity];
+    const center=key.target[2]+(peers.indexOf(e.note.finger)-(peers.length-1)/2)*0.018;
     return [center-0.002,center+0.002] as [number,number];
   });
   const offsets=events.map(()=>0),counts=events.map(()=>0);
@@ -265,7 +268,7 @@ export function planHeldPath(hand:Hand,events:FingerEvent[]):HeldPlan {
     const phaseEvents=events.map(event=>event.note.finger===1&&(event.handoffFrom||event.handoffTo)
       ? {...event,opposed:true} : event);
     for(const preferDense of [false,true]) {
-      const targets=pressedTargets(hand,phaseEvents,preferDense);
+      const targets=pressedTargets(hand,phaseEvents,preferDense,minimumDepths);
       if(!targets)continue;
       // Reconsider the starting contact of a sustained key if later attacks
       // need a different palm position. Each trial keeps the target fixed.
@@ -277,7 +280,7 @@ export function planHeldPath(hand:Hand,events:FingerEvent[]):HeldPlan {
           if(!anchorOnsets.has(events[i].note.time))return target;
           const key=keys.find(key=>key.midiNote===events[i].note.midiNote)!;
           const [back,front]=contactRange(key,true);
-          return [target[0],target[1],Math.max(back,Math.min(front,target[2]+shift))];
+          return [target[0],target[1],Math.max(back,minimumDepths[i]??back,Math.min(front,target[2]+shift))];
         }));
       }
       const contactsForPath=handoffs.length?targetOptions.flatMap(contacts=>
@@ -307,7 +310,7 @@ export function planHeldPath(hand:Hand,events:FingerEvent[]):HeldPlan {
 /** Fallback for chords whose press is reachable but whose fingers cannot all
  * hover at one fixed palm height. Targets stay fixed; actual strokes constrain
  * the palm at each time, including contacts held through another voice's onset. */
-function pressedTargets(hand:Hand,events:FingerEvent[],preferDense:boolean):Vec3[]|undefined {
+function pressedTargets(hand:Hand,events:FingerEvent[],preferDense:boolean,minimumDepths:(number|undefined)[]):Vec3[]|undefined {
   const centers=events.map(event=>keys.find(key=>key.midiNote===event.note.midiNote)!.target);
   const targets=centers.map(center=>[...center] as Vec3);
   const assigned=new Set<number>();
@@ -335,6 +338,7 @@ function pressedTargets(hand:Hand,events:FingerEvent[],preferDense:boolean):Vec3
       // Assigned contact points themselves stay fixed for the path check.
       const chord=planChord(hand,active.map(({event,index})=>({
         finger:event.note.finger,midiNote:event.note.midiNote,target:preferDense?centers[index]:targets[index],
+        minimumDepth:minimumDepths[index],
       })),0,TRAVEL);
       for(const {event,index} of active) if(!assigned.has(index)){targets[index]=chord.contacts.find(contact=>contact.finger===event.note.finger)!.target;assigned.add(index);}
     } catch {return;}
