@@ -2,6 +2,7 @@ export type Vec3 = [number, number, number];
 export type Hand = 'left' | 'right';
 export type Finger = 1 | 2 | 3 | 4 | 5;
 export const fingers: Finger[] = [1,2,3,4,5];
+export const MAX_FINGER_PRESS_PITCH = 50 * Math.PI / 180;
 export const specs = {
   1: { x:-0.035, z:0.064, lengths:[0.025,0.025], spread:0.65 },
   2: { x:-0.022, z:0.045, lengths:[0.04,0.031], spread:0.04 },
@@ -61,7 +62,7 @@ export function solveFinger(hand:Hand,finger:Finger,target:Vec3,thumbUnder=false
   const joint=Math.acos(cosine);
   const proximal=Math.atan2(down,radial)-Math.atan2(b*Math.sin(joint),a+b*Math.cos(joint));
   const distal=proximal+joint;
-  if(proximal< -0.7||proximal>1.1||joint>1.7||distal>1.8)return;
+  if(proximal< -0.7||proximal>(finger===1?1.1:MAX_FINGER_PRESS_PITCH)||joint>1.7||distal>1.8)return;
   return {...(thumbUnder&&finger===1?{opposition}:{}),spread,proximal,distal};
 }
 export function curlForDrop(hand:Hand, finger:Finger, drop:number) {

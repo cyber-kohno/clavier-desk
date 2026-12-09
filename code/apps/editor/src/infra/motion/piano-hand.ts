@@ -1,8 +1,8 @@
 import { Bone, Box3, Float32BufferAttribute, MathUtils, Matrix4, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3, type BufferGeometry, type Material, type Object3D } from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { fingers, pointsForPose, type Finger, type Hand } from '../../domain/motion/fingers.ts';
+import { fingers, MAX_FINGER_PRESS_PITCH, pointsForPose, type Finger, type Hand } from '../../domain/motion/fingers.ts';
 import { BLACK_KEY_FRONT as blackKeyFront, FRONT_WHITE_PAD_DEPTH as whitePadDepth, keys } from '../../domain/motion/keyboard.ts';
-import type { Contact } from '../../domain/motion/chords.ts';
+import { isMixedLittleDyad, type Contact } from '../../domain/motion/chords.ts';
 import { handPointWorld } from '../../domain/motion/movement.ts';
 import { HOVER, TRAVEL, type HandFrame } from '../../domain/motion/motion.ts';
 
@@ -19,6 +19,9 @@ const blackKeyPalmDrop = 0.003;
 
 const pressBendTangent = Math.tan(24 * Math.PI / 180);
 const restBendTangent = Math.tan(34 * Math.PI / 180);
+const maxPressPitch = 42 * Math.PI / 180;
+const maxMixedOuterPressPitch = 35 * Math.PI / 180;
+const maxMixedOuterJointBend = 75 * Math.PI / 180;
 const restPadRetraction = 0.006;
 const restPadDrop = 0.015;
 const travellingPadDrop = 0.010;
@@ -285,6 +288,15 @@ function createPianoHand(root: Object3D, side: Hand) {
   const orderAxis = new Vector3();
   const orderRotation = new Quaternion();
   const orderedDigits = digits.slice(1);
+  const curlUp = new Vector3();
+  const curlForward = new Vector3();
+  const curlFirst = new Vector3();
+  const curlSecond = new Vector3();
+  const curlEnd = new Vector3();
+  const curlMiddle = new Vector3();
+  const curlStart = new Vector3();
+  const originalPalm = new Vector3();
+  const originalWristShift = new Vector3();
 
   // Solved axes use the hand group's coordinates. Convert each bone to its
   // parent's local transform so even the offset finger pad lands on the target.
@@ -595,7 +607,7 @@ function createPianoHand(root: Object3D, side: Hand) {
     return true;
   }
 
-  function poseDigit(digit: typeof digits[number], pose: HandFrame, blackThumbChord: boolean) {
+  function poseDigit(digit: typeof digits[number], pose: HandFrame, blackThumbChord: boolean, commit = true) {
     const { finger, upper, middle, distal, lengths } = digit;
     const { hover, whiteContact, blackContact, behindBlackKeys, knuckle, angles, pressure,
       freeFingerBend, freeFingerCenter, freeFingerCentering } = targetDigit(digit, pose, blackThumbChord);
@@ -621,7 +633,7 @@ function createPianoHand(root: Object3D, side: Hand) {
           Math.sqrt(thumbSpanSquared(thumb.lengths, comfortableThumbCurl * hover)),
         ).add(knucklePoint);
       }
-      if (poseThumb(pose, pressure, hover, whiteContact)) return;
+      if (poseThumb(pose, pressure, hover, whiteContact)) return 0;
     }
     aim.copy(pad).sub(knucklePoint);
     const reach = aim.length();
@@ -789,12 +801,16 @@ function createPianoHand(root: Object3D, side: Hand) {
         distalAim.applyQuaternion(gripRotation);
       }
     }
+    const playing = pose.activeNotes.some(note => note.finger === finger);
+    const pitchLimit = pressPitchLimit(pose, finger);
+    const excess = finger !== 1 && playing ? limitPressPitch(lengths, pitchLimit) : 0;
+    if (!commit) return excess;
     if (finger !== 1) {
       digit.chain[0].copy(knucklePoint);
       digit.chain[1].copy(firstJoint);
       digit.chain[2].copy(secondJoint);
       digit.chain[3].copy(secondJoint).addScaledVector(distalAim, lengths[2]);
-      digit.playing = pose.activeNotes.some(note => note.finger === finger);
+      digit.playing = playing;
       digit.splayCorrection = 0;
     }
     middleAim.copy(secondJoint).sub(firstJoint).normalize();
@@ -810,6 +826,87 @@ function createPianoHand(root: Object3D, side: Hand) {
     place(upper, knucklePoint, upperRotation, palmPoint, palmRotation);
     place(middle, firstJoint, middleRotation, knucklePoint, upperRotation);
     place(distal, secondJoint, distalRotation, firstJoint, middleRotation);
+    return 0;
+  }
+
+  function pressPitchLimit(frame: HandFrame, finger: Finger) {
+    // A raised inner contact can leave the nearby white key below the
+    // little finger's knuckle. Spread the curl toward its tip.
+    if (finger === 5 && isMixedLittleDyad(frame.activeNotes)) return maxMixedOuterPressPitch;
+    return MAX_FINGER_PRESS_PITCH;
+  }
+
+  function limitPressPitch(lengths: number[], pitchLimit: number) {
+    const preferred = Math.min(maxPressPitch, pitchLimit);
+    const mixedOuter = pitchLimit === maxMixedOuterPressPitch;
+    curlUp.copy(lift).divideScalar(palmClearance);
+    curlStart.copy(firstJoint).sub(knucklePoint);
+    const pitch = Math.asin(MathUtils.clamp(-curlStart.dot(curlUp) / Math.max(curlStart.length(), 1e-8), -1, 1));
+    curlMiddle.copy(secondJoint).sub(firstJoint);
+    const jointExcess = mixedOuter ? Math.max(0, curlStart.angleTo(curlMiddle) - maxMixedOuterJointBend,
+      curlMiddle.angleTo(distalAim) - maxMixedOuterJointBend) : 0;
+    const excess = Math.max(0, pitch - pitchLimit, jointExcess);
+    if (pitch <= preferred && excess === 0) return 0;
+    // Keep the pad on its key. Try a shallower proximal phalanx first and
+    // solve the other two links in the same flexion plane at their bind lengths.
+    curlForward.copy(pad).sub(knucklePoint);
+    curlForward.addScaledVector(curlUp, -curlForward.dot(curlUp)).normalize();
+    if (curlForward.lengthSq() < 1e-8) return excess;
+    const [a, b, c] = lengths;
+    const highest = mixedOuter && excess > 0 ? Math.max(pitch, pitchLimit + 1e-6) : pitch;
+    for (let angle = preferred; angle < highest - 1e-7; angle += Math.PI / 90) {
+      curlStart.copy(curlForward).multiplyScalar(Math.cos(angle)).addScaledVector(curlUp, -Math.sin(angle));
+      curlFirst.copy(knucklePoint).addScaledVector(curlStart, a);
+      curlEnd.copy(pad).sub(curlFirst);
+      const span = curlEnd.length();
+      if (span <= Math.abs(b - c) || span >= b + c) continue;
+      curlEnd.divideScalar(span);
+      curlMiddle.copy(curlUp).addScaledVector(curlEnd, -curlUp.dot(curlEnd)).normalize();
+      const along = projection(span, b, c);
+      curlSecond.copy(curlFirst).addScaledVector(curlEnd, along)
+        .addScaledVector(curlMiddle, Math.sqrt(Math.max(0, b * b - along * along)));
+      curlMiddle.copy(curlSecond).sub(curlFirst);
+      curlEnd.copy(pad).sub(curlSecond);
+      if (curlStart.dot(curlMiddle) <= 0 || curlMiddle.dot(curlEnd) <= 0) continue;
+      if (mixedOuter && (curlStart.angleTo(curlMiddle) > maxMixedOuterJointBend ||
+          curlMiddle.angleTo(curlEnd) > maxMixedOuterJointBend)) continue;
+      if (curlMiddle.dot(curlUp) / b > curlStart.dot(curlUp) || curlEnd.dot(curlUp) / c > curlMiddle.dot(curlUp) / b) continue;
+      firstJoint.copy(curlFirst);
+      secondJoint.copy(curlSecond);
+      distalAim.copy(curlEnd).normalize();
+      return Math.max(0, angle - pitchLimit);
+    }
+    return excess;
+  }
+
+  function fitPalmForPress(frame: HandFrame, blackThumbChord: boolean) {
+    const active = frame.activeNotes.filter(note => note.finger !== 1);
+    const score = () => active.reduce((worst, note) =>
+      Math.max(worst, poseDigit(digits[note.finger - 1], frame, blackThumbChord, false)), 0);
+    let best = score();
+    if (best < 1e-7 || (frame.joints[1].opposition ?? 0) > 0) return;
+    originalPalm.copy(palmPoint);
+    originalWristShift.copy(wristShift);
+    let accepted = 0, acceptedRetreat = 0;
+    // Lower the shared knuckles if the current palm requires a steep first
+    // phalanx, retaining the original keyboard contacts on each trial.
+    for (const drop of [0, 0.004, 0.008, 0.012, 0.016, 0.020, 0.024]) {
+      for (const retreat of [0.004, 0.008, 0.012, 0.016, 0.020, 0.024, 0]) {
+        if (drop === 0 && retreat === 0) continue;
+        palmPoint.copy(originalPalm).addScaledVector(lift, -drop / palmClearance).addScaledVector(localTowardPlayer, retreat);
+        wristShift.copy(originalWristShift).addScaledVector(lift, -drop / palmClearance).addScaledVector(localTowardPlayer, retreat);
+        const candidate = score();
+        if (candidate < best) {
+          best = candidate;
+          accepted = drop;
+          acceptedRetreat = retreat;
+        }
+        if (best < 1e-7) break;
+      }
+      if (best < 1e-7) break;
+    }
+    palmPoint.copy(originalPalm).addScaledVector(lift, -accepted / palmClearance).addScaledVector(localTowardPlayer, acceptedRetreat);
+    wristShift.copy(originalWristShift).addScaledVector(lift, -accepted / palmClearance).addScaledVector(localTowardPlayer, acceptedRetreat);
   }
 
   function keepFingerOrder() {
@@ -1115,6 +1212,7 @@ function createPianoHand(root: Object3D, side: Hand) {
           wristShift.add(step);
         }
       }
+      if (frame.activeNotes.length) fitPalmForPress(frame, blackThumbChord);
       armRoot.copy(palmPoint).addScaledVector(elbowDirection, forearmLength);
       armRotation.setFromUnitVectors(forearmAxis, elbowDirection.negate()).multiply(forearm.rotation);
       // The GLB armature object is in the editor's axis-aligned hand coordinates.

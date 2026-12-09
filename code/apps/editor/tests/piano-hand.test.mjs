@@ -414,21 +414,24 @@ function verifyBlackThumbChord(rigs, hands) {
   }
 }
 
-function assertSkinClearsKeys(scene, checkedKeys, frame, time) {
+function assertSkinClearsKeys(scene, checkedKeys, frame, time, pressedTolerance = 0.0025) {
   const world = new Vector3();
-  const surfaceBoxes = checkedKeys.map(key => ({ key, top: key.target[1] - keyDepth(frame, key.midiNote) * TRAVEL }));
-  const highest = Math.max(...surfaceBoxes.map(({ top }) => top));
+  const surfaceBoxes = checkedKeys.map(key => {
+    const depth = keyDepth(frame, key.midiNote);
+    return { key, top: key.target[1] - depth * TRAVEL, allowance: depth > 0 ? pressedTolerance : 0.0025 };
+  });
+  const highest = Math.max(...surfaceBoxes.map(({ top, allowance }) => top - allowance));
   scene.traverse(object => {
     if (!(object instanceof SkinnedMesh) || object.userData.name !== 'Skin.R') return;
     for (let index = 0; index < object.geometry.attributes.position.count; index++) {
       object.localToWorld(object.getVertexPosition(index, world));
-      if (world.y >= highest - 0.0025) continue;
-      assert.ok(surfaceBoxes.every(({ key, top }) =>
+      if (world.y >= highest) continue;
+      assert.ok(surfaceBoxes.every(({ key, top, allowance }) =>
         Math.abs(world.x - key.target[0]) >= key.width / 2 ||
         Math.abs(world.z - key.z) >= key.length / 2 ||
         world.y < top - key.height ||
-        world.y >= top - 0.0025),
-      `skin penetrated a key by more than 2.5 mm at ${time} s vertex ${index} point ${world.toArray()} bind ${object.geometry.attributes.position.getX(index)} / ${object.geometry.attributes.position.getZ(index)}`);
+        world.y >= top - allowance),
+      `skin penetrated a key at ${time} s vertex ${index} point ${world.toArray()} bind ${object.geometry.attributes.position.getX(index)} / ${object.geometry.attributes.position.getZ(index)}`);
     }
   });
 }
@@ -676,6 +679,84 @@ test('the E-flat and G dyad from measure 4 keeps both fingers on their own keys'
           const limit = i === 0 ? 0.002 : 0.0001;
           links(chain).forEach((link, j) => assert.ok(Math.abs(link.length() - bind[i][j]) < limit));
         }
+      }
+    }
+  }
+  rigs.dispose();
+});
+
+test('the two white-key little-finger strikes in measure 5 stay shallow and clear of raised keys', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const rig = rigs.right, hand = new Group(), pivot = new Vector3(...WRIST);
+  hand.add(rig.root);
+  const beat = 60 / 103;
+  const { notes } = prepareMotion([
+    [0, 63, 1, 0.75], [0, 73, 5, 0.75], [0.75, 68, 3, 0.75], [0.75, 72, 5, 0.75],
+    [1.5, 70, 4, 0.5], [2, 63, 1, 0.75], [2, 72, 5, 0.75], [2.75, 63, 2, 0.75],
+  ].map(([at, midi, finger, length]) => ({ ...note(0.6 + at * beat, midi, finger, 'right'), duration: length * beat * 0.95 })));
+  const checked = keys.filter(key => key.midiNote >= 61 && key.midiNote <= 75);
+  const point = new Vector3();
+  for (const at of [0.75, 2]) {
+    let pressed = 0;
+    for (let sample = -8; sample <= Math.round((beat * 0.75 + 0.07) * 200); sample++) {
+      const time = 0.6 + at * beat + sample * 0.005;
+      const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true).right;
+      hand.rotation.set(...frame.rotation);
+      hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+      const { elbow, wrist } = forearmEndpoints(frame.position, 'right', frame.forearmGuide);
+      rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+      hand.updateMatrixWorld(true);
+      const depth = keyDepth(frame, 72);
+      if (depth > 0) {
+        pressed++;
+        assert.ok(proximalPitch(rig.root, 5) < 36 * Math.PI / 180, `little finger drops at ${time}s`);
+        const contact = rig.contacts[5].getWorldPosition(point), key = keys[72 - 21];
+        assert.ok(Math.abs(contact.y - (key.target[1] - depth * TRAVEL)) < tolerance);
+        assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+        assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+      }
+      assertSkinClearsKeys(rig.root, checked, frame, time, 0.003);
+    }
+    assert.ok(pressed > 0);
+  }
+  rigs.dispose();
+});
+
+test('non-thumb strikes redistribute steep knuckle bends across the outer joints', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const pivot = new Vector3(...WRIST), point = new Vector3();
+  // Compact mixed-key grips expose the steep bends on both inner and outer fingers.
+  const chords = [[[63, 2], [67, 5]], [[80, 3], [82, 4], [84, 5]], [[65, 2], [68, 4]]];
+  for (const side of ['right', 'left']) {
+    const rig = rigs[side], hand = new Group();
+    hand.add(rig.root);
+    const midi = value => side === 'right' ? value : 112 - value;
+    for (const chord of chords) {
+      const { notes } = prepareMotion(chord.map(([pitch, finger]) => note(1, midi(pitch), finger, side)));
+      const checked = keys.filter(key => notes.some(note => Math.abs(key.midiNote - note.midiNote) <= 3));
+      for (let sample = 1; sample < 40; sample++) {
+        const time = 1 + sample * 0.005;
+        const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true)[side];
+        hand.rotation.set(...frame.rotation);
+        hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+        const { elbow, wrist } = forearmEndpoints(frame.position, side, frame.forearmGuide);
+        rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+        hand.updateMatrixWorld(true);
+        for (const active of frame.activeNotes) {
+          const pitch = proximalPitch(rig.root, active.finger);
+          assert.ok(pitch <= 50 * Math.PI / 180 + tolerance,
+            `${side} finger ${active.finger} drops ${pitch * 180 / Math.PI}° from its knuckle at ${time}s on ${active.midiNote}`);
+          const key = keys[active.midiNote - 21], contact = rig.contacts[active.finger].getWorldPosition(point);
+          assert.ok(Math.abs(contact.y - (key.target[1] - keyDepth(frame, active.midiNote) * TRAVEL)) < tolerance);
+          assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+          assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+        }
+        // The fleshy pad can compress slightly on the played key.
+        assertSkinClearsKeys(rig.root, checked, frame, time, 0.003);
       }
     }
   }

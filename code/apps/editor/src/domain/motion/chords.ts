@@ -7,6 +7,13 @@ export const WHITE_CONTACT_BACK=0.008,WHITE_CONTACT_FRONT=0.05;
 const MIN_FRONT_WHITE_REACH=0.033;
 const CHORD_CACHE_LIMIT=512;
 const chordCache=new Map<string,ChordPlan>();
+export function isMixedLittleDyad(contacts:readonly Pick<Contact,'finger'|'midiNote'>[]) {
+  if(contacts.length!==2)return false;
+  const little=contacts.find(contact=>contact.finger===5);
+  const inner=contacts.find(contact=>contact.finger!==5);
+  return !!little&&!!inner&&Math.abs(little.midiNote-inner.midiNote)<12&&
+    !keys[little.midiNote-keys[0].midiNote]?.black&&!!keys[inner.midiNote-keys[0].midiNote]?.black;
+}
 export function solveContact(hand:Hand,contact:Contact,target:Vec3) {
   return solveFinger(hand,contact.finger,target,false,undefined,contact.spreadRange);
 }
@@ -38,6 +45,24 @@ function findChordPlan(hand:Hand,contacts:Contact[],hover:number,travel:number):
   const high=Math.max(...contacts.map(c=>c.target[0]));
   const wide=high-low>=0.14;
   const hasBlackKey=contacts.some(c=>keys.find(k=>k.midiNote===c.midiNote)?.black);
+  if(isMixedLittleDyad(contacts)) {
+    const frontLittle=(source:Contact[],depth:number)=>source.map(contact=>contact.finger!==5?contact:
+      {...contact,minimumDepth:Math.max(contact.minimumDepth??depth,depth)});
+    const plan=searchChord(hand,frontLittle(contacts,FRONT_WHITE_PAD_DEPTH),hover,travel);
+    if(plan)return plan;
+    // A wider dyad may need insets and the front of the black thumb key
+    // before the little finger can land in front of its neighboring black key.
+    const inset=contacts.map(contact=>{
+      const key=keys[contact.midiNote-keys[0].midiNote];
+      const offset=Math.sign((low+high)/2-key.target[0])*(key.width/2-0.004);
+      return {...contact,target:[key.target[0]+offset,contact.target[1],contact.target[2]] as Vec3};
+    });
+    for(const minimumDepth of [FRONT_WHITE_PAD_DEPTH,0.007]) {
+      const adjusted=frontLittle(inset,minimumDepth);
+      const innerPlan=searchChord(hand,adjusted,hover,travel,true,0,true)??searchChord(hand,adjusted,hover,travel,true,0.0025,true);
+      if(innerPlan)return innerPlan;
+    }
+  }
   const centered=searchChord(hand,contacts,hover,travel,wide);
   if(centered)return centered;
 
@@ -163,8 +188,8 @@ function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,che
         const adjusted:Contact[]=[];
         for(const [index,contact] of ordered.entries()) {
           const [standardBack,standardFront]=mixed?contactRange(surfaces[index],true):[WHITE_CONTACT_BACK,WHITE_CONTACT_FRONT];
-          const back=Math.max(standardBack,contact.minimumDepth??standardBack,
-            frontWhiteDyad&&index===0?FRONT_WHITE_PAD_DEPTH:standardBack);
+          const frontWhite=frontWhiteDyad&&index===0;
+          const back=Math.max(standardBack,contact.minimumDepth??standardBack,frontWhite?FRONT_WHITE_PAD_DEPTH:standardBack);
           const front=standardFront+(allowFrontThumb&&contact.finger===1&&surfaces[index].black?0.006:0);
           if(back>front)break;
           const preferred=Math.max(back,Math.min(front,position[2]+rest[index][2][2]));
