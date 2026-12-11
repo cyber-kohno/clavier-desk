@@ -28,6 +28,14 @@ test('preview extracts actual neighboring measures without inventing boundary me
   assert.deepEqual(project, before);
 });
 
+test('the animation preview can engrave three complete measures from either end of the score', () => {
+  const numbers = (project, firstIndex) => [...createScorePreview(project.outline, { firstIndex })
+    .xml.matchAll(/<measure number="(\d+)"/g)].map(match => Number(match[1]));
+  assert.deepEqual(numbers(score(4), 0), [1, 2, 3]);
+  assert.deepEqual(numbers(score(4), 1), [2, 3, 4]);
+  assert.deepEqual(numbers(score(2), 0), [1, 2]);
+});
+
 test('the active measure stays geometrically centered regardless of boundary or density', () => {
   for (const [left, width, top, height] of [[0, 120, 0, 160], [350, 240, 40, 170], [940, 600, -10, 200]]) {
     const view = getScorePreviewViewBox(left, width, top, height);

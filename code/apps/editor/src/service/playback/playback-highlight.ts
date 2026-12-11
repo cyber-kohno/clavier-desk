@@ -15,6 +15,7 @@ export function createPlaybackHighlight(events: readonly PlaybackEvent[]) {
   let ids: readonly string[] = [];
   return (time: number): readonly string[] => {
     if (time < previous) { index = 0; counts.clear(); }
+    else if ((edges[index]?.time ?? Infinity) > time) { previous = time; return ids; }
     previous = time;
     while (index < edges.length && edges[index].time <= time) {
       const edge = edges[index++], count = (counts.get(edge.id) ?? 0) + edge.delta;

@@ -239,21 +239,20 @@ export function createScene(container: HTMLElement) {
   });
   const segmentAxis=new THREE.Vector3(0,0,1);
   // Include raised hands and the full elbow-to-wrist guide at either end.
-  const framingBounds = new THREE.Box3(
+  const noteBounds = new THREE.Box3(
     new THREE.Vector3(...FULL_VIEW_MIN),
     new THREE.Vector3(...FULL_VIEW_MAX),
   );
-  const noteBounds = framingBounds.clone();
   noteBounds.min.z = NOTE_FAR_Z - 0.03;
-  let currentView: boolean | 'notes' = false;
-  function view(mode: boolean | 'notes') {
+  let currentView: 'default' | 'notes' = 'default';
+  function view(mode: typeof currentView) {
     currentView = mode;
     // Clear residual OrbitControls damping before applying the preset.
     controls.enableDamping=false; controls.update();
-    controls.target.copy(fitCamera(camera, mode === true ? framingBounds : noteBounds, mode !== false));
+    controls.target.copy(fitCamera(camera, noteBounds, mode === 'notes'));
     controls.update(); controls.enableDamping=true;
   }
-  view(false);
+  view('default');
   const observer = new ResizeObserver(() => {
     const {width,height} = container.getBoundingClientRect();
     camera.aspect = width/Math.max(height,1); camera.updateProjectionMatrix();

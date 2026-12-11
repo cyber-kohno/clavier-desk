@@ -87,11 +87,12 @@ namespace PreviewMusicXml {
     return { measures, starts, incomingPedal, sectionNameByMeasure: sectionMarkers(outline), keys: ScoreKey.buildMeasureCache(outline) };
   }
 
-  export function create(outline: ScoreProject['outline'], activeIndex: number, trills: ScoreProject['trills'] = [], tempoChanges: ScoreProject['tempoChanges'] = [], clefChanges: ScoreProject['clefChanges'] = [], slurs: ScoreProject['slurs'] = [], dynamicChanges: ScoreProject['dynamicChanges'] = [], prepared = prepare(outline), hairpins: ScoreProject['hairpins'] = [], glissandi: ScoreProject['glissandi'] = []) {
+  export function create(outline: ScoreProject['outline'], selection: number | { firstIndex: number }, trills: ScoreProject['trills'] = [], tempoChanges: ScoreProject['tempoChanges'] = [], clefChanges: ScoreProject['clefChanges'] = [], slurs: ScoreProject['slurs'] = [], dynamicChanges: ScoreProject['dynamicChanges'] = [], prepared = prepare(outline), hairpins: ScoreProject['hairpins'] = [], glissandi: ScoreProject['glissandi'] = []) {
     const { measures, starts, incomingPedal, sectionNameByMeasure, keys } = prepared;
+    const activeIndex = typeof selection === 'number' ? selection : selection.firstIndex;
     if (activeIndex < 0 || activeIndex >= measures.length) return null;
-    const firstIndex = Math.max(0, activeIndex - 1);
-    const visible = measures.slice(firstIndex, activeIndex + 2);
+    const firstIndex = typeof selection === 'number' ? Math.max(0, activeIndex - 1) : activeIndex;
+    const visible = measures.slice(firstIndex, typeof selection === 'number' ? activeIndex + 2 : firstIndex + 3);
     const visibleIds = new Set(visible.flatMap((measure) => [measure.data.upperStaff, measure.data.lowerStaff]
       .flatMap((staff) => staff.voices.flatMap((voice) => ScoreVoice.flatten(voice, measure.data.length).map(({ element }) => element.id)))));
     const initial = outline[0].data;

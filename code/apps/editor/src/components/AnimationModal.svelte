@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import type { ScoreProject } from '../domain/score/types.ts';
-  import { inspectAnimation, animationAudio, type AnimationPerformance } from '../domain/performance/animation-performance.ts';
+  import { inspectAnimation, animationAudio, animationMeasureAt, ANIMATION_LEAD_IN, type AnimationPerformance } from '../domain/performance/animation-performance.ts';
+  import ScorePreview from './ScorePreview.svelte';
   import type { AnimationProgress } from '../service/playback/animation-generation.ts';
   import { createAnimationCalculation } from '../service/playback/animation-calculation.ts';
   import { createAnimationTransport } from '../service/playback/animation-transport.ts';
+  import { createPlaybackHighlight } from '../service/playback/playback-highlight.ts';
   import type { PlaybackInstrumentPort, SamplePreparationProgress } from '../service/playback/playback-instrument.ts';
   import EditorDialogController from '../service/dialog/editor-dialog-controller.ts';
   import { editorDialogStore } from '../state/editor-dialog.ts';
@@ -20,10 +22,13 @@
   } = $props();
   let panel: HTMLElement;
   let viewport: HTMLDivElement;
+  let seekBar: HTMLInputElement;
   let scene: ReturnType<typeof createScene> | undefined;
   let result = $state.raw<AnimationSnapshot | null>(untrack(() => snapshot && AnimationRange.key(snapshot.range) === AnimationRange.key(range) ? snapshot : null));
   let position = $state(0);
   let playing = $state(false);
+  const noPlayingNotes: readonly string[] = [];
+  let playingNoteIds = $state.raw<readonly string[]>(noPlayingNotes);
   let speed = $state(1);
   let loading = $state(false);
   let progress = $state.raw<AnimationProgress>();
@@ -34,18 +39,27 @@
   let sceneReady = $state(false);
   let sceneError = $state('');
   let showNotes = $state(true);
+  let showScore = $state(true);
+  let scoreRight = $state(false);
+  let scoreBottom = $state(false);
+  let scoreSize = $state(100);
   let alive = false;
   const cameraKeys = createAnimationCameraKeyboard();
+  let scoreModifier = false;
+  function resetHeldKeys() { cameraKeys.reset(); scoreModifier = false; }
   let hadDialog = false;
   $effect(() => {
     const open = $editorDialogStore !== null;
-    if (open) cameraKeys.reset();
+    if (open) resetHeldKeys();
     if (!open && hadDialog) requestAnimationFrame(() => { if (alive) panel?.focus(); });
     hadDialog = open;
   });
   const inspection = $derived(inspectAnimation(project, range));
   const stale = $derived(result !== null && result.project !== project);
   const duration = $derived(result?.performance.duration ?? 0);
+  const currentMeasure = $derived(result ? animationMeasureAt(result.performance.measureStarts, position) : -1);
+  const noteHighlight = $derived(result ? createPlaybackHighlight(result.performance.playback.events) : undefined);
+  const scoreAtTop = $derived(showScore && result !== null && !loading && !scoreBottom);
   const phaseLabels = {
     notes: 'Checking note data',
     chords: 'Planning chord positions',
@@ -126,12 +140,29 @@
   }
   function seek(value: number) { transport.seek(value); position = transport.position; playing = false; }
   function changeSpeed(value: number) { speed = value; transport.setSpeed(speed); }
+  function adjustScore(event: KeyboardEvent) {
+    switch (event.key) {
+      case 'ArrowLeft': scoreRight = false; return true;
+      case 'ArrowRight': scoreRight = true; return true;
+      case 'ArrowUp': scoreBottom = false; return true;
+      case 'ArrowDown': scoreBottom = true; return true;
+    }
+    if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') {
+      scoreSize = Math.min(150, scoreSize + 10);
+      return true;
+    }
+    if (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') {
+      scoreSize = Math.max(50, scoreSize - 10);
+      return true;
+    }
+    return false;
+  }
   function control(event: KeyboardEvent) {
     if (EditorDialogController.isOpen() || event.isComposing) return;
     // Do not let the opening Enter/G event reach the editor's dialog handler.
     event.stopPropagation();
     if (event.key === 'Tab') {
-      cameraKeys.reset();
+      resetHeldKeys();
       const controls = [...panel.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')];
       const first = controls[0], last = controls.at(-1);
       if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) { event.preventDefault(); last?.focus(); }
@@ -139,7 +170,19 @@
       return;
     }
     if (event.key === 'Escape') { event.preventDefault(); close(); return; }
-    if (event.ctrlKey || event.metaKey || event.altKey) { cameraKeys.reset(); event.preventDefault(); return; }
+    if (event.ctrlKey || event.metaKey || event.altKey) { resetHeldKeys(); event.preventDefault(); return; }
+    const key = event.key.toLowerCase();
+    if (key === 'c' || event.code === 'KeyC') {
+      event.preventDefault();
+      if (!event.repeat) { cameraKeys.reset(); scoreModifier = true; }
+      return;
+    }
+    if (scoreModifier && adjustScore(event)) { event.preventDefault(); return; }
+    if (event.target === seekBar && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      seek(position + (['ArrowLeft', 'ArrowDown'].includes(event.key) ? -1 : 1) * (event.shiftKey ? 1 / 60 : 1));
+      return;
+    }
     const editable = event.target instanceof HTMLElement && !!event.target.closest('input, select, button');
     const nativeInput = event.target instanceof HTMLElement && !!event.target.closest('input, select, textarea, [contenteditable="true"]');
     if (!nativeInput && cameraKeys.press(event)) {
@@ -149,29 +192,32 @@
     }
     if (event.key === 'Enter' && !editable) { event.preventDefault(); if (!event.repeat) { if (result) toggle(); else void generate(); } }
     else if (event.key === ' ' && !editable) { event.preventDefault(); if (!event.repeat) toggle(); }
-    else if (event.key.toLowerCase() === 'g') { event.preventDefault(); if (!event.repeat) void generate(); }
-    else if (event.key.toLowerCase() === 'n') { event.preventDefault(); if (!event.repeat) showNotes = !showNotes; }
-    else if (event.key.toLowerCase() === 'v') { event.preventDefault(); cameraKeys.reset(); scene?.view('notes'); }
+    else if (key === 'g') { event.preventDefault(); if (!event.repeat) void generate(); }
+    else if (key === 'n') { event.preventDefault(); if (!event.repeat) showNotes = !showNotes; }
+    else if (key === 's') { event.preventDefault(); if (!event.repeat) showScore = !showScore; }
+    else if (key === 'v') { event.preventDefault(); cameraKeys.reset(); scene?.view('notes'); }
     else if (!editable && ['Home', 'End'].includes(event.key)) {
       event.preventDefault();
       seek(event.key === 'Home' ? 0 : duration);
     } else if (!editable && (event.key === '[' || event.key === ']')) {
       event.preventDefault(); const values = [0.25, 0.5, 1, 1.5, 2];
       changeSpeed(values[Math.max(0, Math.min(values.length - 1, values.indexOf(speed) + (event.key === '[' ? -1 : 1)))]);
-    } else if (event.key.toLowerCase() === 'r' || event.key.toLowerCase() === 't') {
-      event.preventDefault(); cameraKeys.reset(); scene?.view(event.key.toLowerCase() === 't');
+    } else if (key === 'r') {
+      event.preventDefault(); cameraKeys.reset(); scene?.view('default');
     }
   }
   onMount(() => {
     alive = true; panel.focus();
-    const release = (event: KeyboardEvent) => cameraKeys.release(event);
-    const resetCameraKeys = () => cameraKeys.reset();
-    const visibility = () => { if (document.hidden) cameraKeys.reset(); };
+    const release = (event: KeyboardEvent) => {
+      if (event.code === 'KeyC' || event.key.toLowerCase() === 'c') scoreModifier = false;
+      cameraKeys.release(event);
+    };
+    const visibility = () => { if (document.hidden) resetHeldKeys(); };
     window.addEventListener('keyup', release);
-    window.addEventListener('blur', resetCameraKeys);
+    window.addEventListener('blur', resetHeldKeys);
     document.addEventListener('visibilitychange', visibility);
-    panel.addEventListener('focusin', resetCameraKeys);
-    panel.addEventListener('pointerdown', resetCameraKeys);
+    panel.addEventListener('focusin', resetHeldKeys);
+    panel.addEventListener('pointerdown', resetHeldKeys);
     if (result) transport.setSequence(animationAudio(result.performance));
     let frame = 0;
     void import('../infra/motion/scene.ts').then(module => {
@@ -184,6 +230,7 @@
           scene?.moveCamera(cameraKeys.input(), (now - previousFrame) / 1000);
           previousFrame = now;
           position = transport.position; playing = transport.playing;
+          playingNoteIds = showScore && playing && noteHighlight ? noteHighlight(position - ANIMATION_LEAD_IN) : noPlayingNotes;
           try { scene?.draw(result?.performance.notes ?? [], position, false, undefined, 'scale', true, 'connected', 'smooth', true, result?.performance, showNotes); }
           catch (error) {
             transport.pause(); playing = false; result = null; saveSnapshot(null);
@@ -195,12 +242,12 @@
       } catch (error) { sceneError = '3D rendering is unavailable.'; showError('3D Rendering Failed', `${sceneError} ${error instanceof Error ? error.message : String(error)}`); }
     }).catch(() => { if (alive) { sceneError = 'The 3D renderer could not be loaded.'; showError('3D Rendering Failed', sceneError); } });
     return () => {
-      alive = false; generation?.abort(); calculation.cancel(); cancelAnimationFrame(frame); transport.dispose(); scene?.dispose(); cameraKeys.reset();
+      alive = false; generation?.abort(); calculation.cancel(); cancelAnimationFrame(frame); transport.dispose(); scene?.dispose(); resetHeldKeys();
       window.removeEventListener('keyup', release);
-      window.removeEventListener('blur', resetCameraKeys);
+      window.removeEventListener('blur', resetHeldKeys);
       document.removeEventListener('visibilitychange', visibility);
-      panel.removeEventListener('focusin', resetCameraKeys);
-      panel.removeEventListener('pointerdown', resetCameraKeys);
+      panel.removeEventListener('focusin', resetHeldKeys);
+      panel.removeEventListener('pointerdown', resetHeldKeys);
     };
   });
 </script>
@@ -240,30 +287,34 @@
         </div>
       {:else if !result}
         <div class="placeholder">{sceneError || (range ? 'Generate an animation from the selected measures.' : 'Generate an animation from the current score.')}</div>
+      {:else if showScore}
+        <div class="animation-score" class:score-right={scoreRight} class:score-bottom={scoreBottom} style:--score-scale={scoreSize / 100}>
+          <ScorePreview animation activeIndex={currentMeasure} outline={result.project.outline} trills={result.project.trills}
+            tempoChanges={result.project.tempoChanges} clefChanges={result.project.clefChanges} slurs={result.project.slurs}
+            dynamicChanges={result.project.dynamicChanges} hairpins={result.project.hairpins} glissandi={result.project.glissandi}
+            selectedNoteIds={playingNoteIds} />
+        </div>
       {/if}
-      <nav aria-label="Camera views">
+      <nav aria-label="Animation display" class:beside-score={scoreAtTop} class:controls-left={scoreAtTop && scoreRight}
+        style:--score-scale={scoreSize / 100}>
         <button aria-pressed={showNotes} onclick={() => showNotes = !showNotes}>Notes {showNotes ? 'on' : 'off'} <kbd>N</kbd></button>
         <button onclick={() => scene?.view('notes')}>Note view <kbd>V</kbd></button>
-        <button onclick={() => scene?.view(false)}>Reset view <kbd>R</kbd></button><button onclick={() => scene?.view(true)}>Top view <kbd>T</kbd></button>
+        <button onclick={() => scene?.view('default')}>Reset view <kbd>R</kbd></button>
+        <button aria-pressed={showScore} onclick={() => showScore = !showScore}>Score {showScore ? 'on' : 'off'} <kbd>S</kbd></button>
       </nav>
     </div>
     <footer>
       <div class="transport">
         <button disabled={!result || loading} onclick={toggle}>{playing ? 'Pause' : 'Play'}</button>
-        <input aria-label="Playback position" type="range" min="0" max={duration} step={0.01} value={position}
-          onkeydown={event => {
-            if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
-              event.preventDefault(); event.stopPropagation();
-              seek(position + (['ArrowLeft', 'ArrowDown'].includes(event.key) ? -1 : 1) * (event.shiftKey ? 1 / 60 : 1));
-            }
-          }}
+        <input aria-label="Playback position" type="range" min="0" max={duration} step={0.01} value={position} bind:this={seekBar}
           disabled={!result || loading} oninput={event => seek(Number(event.currentTarget.value))} />
         <output>{position.toFixed(2)} / {duration.toFixed(2)} s</output>
         <select aria-label="Playback speed" value={speed} onchange={event => changeSpeed(Number(event.currentTarget.value))}>
           <option value={0.25}>0.25×</option><option value={0.5}>0.5×</option><option value={1}>1×</option><option value={1.5}>1.5×</option><option value={2}>2×</option>
         </select>
       </div>
-      <p id="animation-help">Arrows: pan · Shift+arrows: rotate · +/−: zoom · N: notes · V: note view · R/T: reset/top · Space: play · Tab to seek bar: arrows seek</p>
+      <p id="animation-help">Arrows: pan · Shift+arrows: rotate · +/−: zoom · N: notes · V: note view · R: reset view · Space: play · Tab to seek bar: arrows seek<br />
+        C+arrows: move score · C+/−: resize score · S: show/hide score</p>
     </footer>
   </div>
 </div>
@@ -288,7 +339,13 @@
   .generation-progress p { margin: 0 0 8px; }
   .generation-progress progress { display: block; width: 100%; height: 12px; accent-color: #72bfba; }
   .generation-detail { display: flex; justify-content: space-between; gap: 12px; min-height: 1.4em; margin-top: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
-  nav { position: absolute; right: 12px; top: 12px; display: flex; gap: 8px; }
+  .animation-score { position: absolute; top: 12px; left: 12px; z-index: 1; pointer-events: none;
+    transform: scale(var(--score-scale)); transform-origin: var(--score-x, left) var(--score-y, top); }
+  .animation-score.score-right { left: auto; right: 12px; --score-x: right; }
+  .animation-score.score-bottom { top: auto; bottom: 12px; --score-y: bottom; }
+  nav { position: absolute; z-index: 2; right: 12px; top: 12px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  nav.beside-score { max-width: calc(100% - 480px * var(--score-scale) - 36px); }
+  nav.controls-left { right: auto; left: 12px; justify-content: flex-start; }
   footer { padding: 10px 14px 8px; box-sizing: border-box; }
   .transport { display: flex; gap: 12px; align-items: center; }
   .transport button { width: 70px; }

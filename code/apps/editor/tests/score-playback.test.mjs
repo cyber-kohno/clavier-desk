@@ -7,6 +7,7 @@ import Tempo from '../src/domain/score/score-tempo.ts';
 import Clock from '../src/domain/performance/score-clock.ts';
 import Plan from '../src/domain/performance/score-playback-plan.ts';
 import Playback from '../src/service/playback/score-playback.ts';
+import { createPlaybackHighlight } from '../src/service/playback/playback-highlight.ts';
 
 function fixture() {
   return Authoring.apply(Factory.create(), Authoring.createState(), [{ type: 'create_score',
@@ -175,4 +176,21 @@ test('highlight waits for the audio engine, follows releases and clears on stop'
  assert.deepEqual(player.soundingNoteIds, [ids[0]]);
  time = .5; assert.deepEqual(player.soundingNoteIds, [ids[1]]);
  player.stop(); assert.deepEqual(player.soundingNoteIds, []);
+});
+
+test('frame-by-frame highlighting keeps stable IDs through held notes and handles reverse seeks', () => {
+  const highlight = createPlaybackHighlight([{ sourceNoteId: 'tie-start', startSeconds: 0, durationSeconds: 2,
+    pitches: [60], notationRanges: [
+      { noteId: 'tie-start', startSeconds: 0, endSeconds: 1 },
+      { noteId: 'tie-end', startSeconds: 1, endSeconds: 2 },
+    ] }]);
+  assert.deepEqual(highlight(-0.1), []);
+  const first = highlight(0);
+  assert.deepEqual(first, ['tie-start']);
+  assert.equal(highlight(0.9), first);
+  const second = highlight(1);
+  assert.deepEqual(second, ['tie-end']);
+  assert.equal(highlight(1.9), second);
+  assert.deepEqual(highlight(2), []);
+  assert.deepEqual(highlight(0.5), ['tie-start']);
 });

@@ -14,6 +14,7 @@ export type AnimationPerformance = {
   playback: PlaybackPlan;
   notes: Note[];
   duration: number;
+  measureStarts: { index: number; time: number }[];
   origins: { noteId: string; pitchIndex: number; label: string; firstMeasure?: number; lastMeasure?: number }[];
 };
 
@@ -25,7 +26,7 @@ export function inspectAnimation(project: ScoreProject, range: Range | null = nu
     const playback: PlaybackPlan = { startPosition: 0, endPosition: 0, durationSeconds: 0, pedalInitiallyDown: false, pedalEvents: [], events: [] };
     return { scopeLabel: 'Selected measures unavailable', attacks: 0, assigned: 0,
       issues: [{ message: 'The selected measure range no longer exists. Select the measures and reopen Hand Animation.' }] as AnimationIssue[],
-      performance: { playback, notes: [], origins: [], duration: 0 } as AnimationPerformance };
+      performance: { playback, notes: [], origins: [], duration: 0, measureStarts: [] } as AnimationPerformance };
   }
   const prepared = ScorePlaybackPlan.prepare(project), fullPlayback = prepared.create(0);
   const clipped = resolved ? AnimationRange.clip(fullPlayback, resolved, prepared.clock) : undefined;
@@ -41,6 +42,14 @@ export function inspectAnimation(project: ScoreProject, range: Range | null = nu
   const relevant = new Set(playback.events.flatMap(event =>
     event.performance?.filter((_, index) => keyHoldSeconds(event, index) > 0).map(source => source.noteId) ?? []));
   const measures = project.outline.filter(block => block.type === 'measure');
+  const measureStarts: AnimationPerformance['measureStarts'] = [];
+  let measurePosition = 0;
+  measures.forEach((measure, index) => {
+    if (!resolved || (index + 1 >= resolved.firstMeasure && index + 1 <= resolved.lastMeasure)) {
+      measureStarts.push({ index, time: ANIMATION_LEAD_IN + (prepared.clock.secondsAt(measurePosition) - offset) });
+    }
+    measurePosition += measure.data.length.cnt / measure.data.length.unit * 16;
+  });
   const measureNumbers = new Map(measures.map((measure, index) => [measure.id, index + 1]));
   const locations = new Map<string, { label: string; measure: number }>();
   const issues: AnimationIssue[] = [];
@@ -116,10 +125,21 @@ export function inspectAnimation(project: ScoreProject, range: Range | null = nu
     }
   });
   if (!attacks) issues.push({ message: range ? 'The selected measures have no notes to animate.' : 'The score has no notes to animate.' });
-  const performance: AnimationPerformance = { playback, notes, origins,
+  const performance: AnimationPerformance = { playback, notes, origins, measureStarts,
     duration: ANIMATION_LEAD_IN + playback.durationSeconds + 0.62 };
   return { performance, issues, attacks, assigned,
     scopeLabel: resolved ? `Measures ${resolved.firstMeasure}–${resolved.lastMeasure}` : 'Full score' };
+}
+
+/** Keep the first and last measures visible during transport lead-in and tail. */
+export function animationMeasureAt(starts: AnimationPerformance['measureStarts'], time: number): number {
+  let low = 0, high = starts.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (starts[middle].time <= time) low = middle + 1;
+    else high = middle;
+  }
+  return starts[Math.max(0, low - 1)]?.index ?? -1;
 }
 
 /** Audio shares motion's lead-in and keeps pedal sustain separate from key hold. */

@@ -5,7 +5,7 @@ import Measure from '../src/domain/score/score-measure.ts';
 import Timeline from '../src/domain/score/score-timeline.ts';
 import Plan from '../src/domain/performance/score-playback-plan.ts';
 import Selection from '../src/state/animation-selection.ts';
-import { inspectAnimation, animationAudio, ANIMATION_LEAD_IN } from '../src/domain/performance/animation-performance.ts';
+import { inspectAnimation, animationAudio, animationMeasureAt, ANIMATION_LEAD_IN } from '../src/domain/performance/animation-performance.ts';
 import { generateAnimation } from '../src/service/playback/animation-generation.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} != ${b}`);
@@ -64,6 +64,20 @@ test('tempo, dynamics, fermata and pedal context are inherited while notes remai
   const shifted = animationAudio(partial.performance);
   near(shifted.events[0].startSeconds, ANIMATION_LEAD_IN);
   near(shifted.pedalEvents[0].atSeconds, 2.4 + ANIMATION_LEAD_IN);
+});
+
+test('the score preview follows selected measure boundaries through tempo changes, fermatas and seeks', () => {
+  const project = fixture();
+  project.tempoChanges = [{ noteId: 'n0', bpm: 200 }];
+  note(project, 1).fermata = { lengthRatio: 2 };
+  const { measureStarts, duration } = inspectAnimation(project, range(1, 2)).performance;
+  assert.deepEqual(measureStarts.map(start => start.index), [1, 2]);
+  near(measureStarts[0].time, ANIMATION_LEAD_IN);
+  near(measureStarts[1].time, ANIMATION_LEAD_IN + 2.4);
+  assert.equal(animationMeasureAt(measureStarts, measureStarts[1].time - 0.001), 1);
+  assert.equal(animationMeasureAt(measureStarts, measureStarts[1].time), 2);
+  assert.equal(animationMeasureAt(measureStarts, duration), 2);
+  assert.equal(animationMeasureAt(measureStarts, 0), 1);
 });
 
 test('ties entering and leaving the range keep the head finger and are clipped at both boundaries', () => {

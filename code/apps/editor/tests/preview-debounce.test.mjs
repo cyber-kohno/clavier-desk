@@ -19,7 +19,10 @@ test('rapid preview updates cancel XML preparation as well as rendering', async 
   };
   globalThis.__previewDebounce = {
     xml: { create(outline) { prepared++; finalOutline = outline; return { xml: 'test' }; } },
-    renderer: { async render() { rendered++; return (ids, color) => painted.push({ ids: [...ids], color }); } },
+    renderer: { async render() {
+      rendered++;
+      return { paintSelection: (ids, color) => painted.push({ ids: [...ids], color }) };
+    } },
   };
   let dispose;
   try {

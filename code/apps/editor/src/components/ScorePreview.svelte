@@ -3,13 +3,20 @@
   import ScorePreviewRenderer from '../infra/notation/score-preview-renderer.ts';
   import type { ScoreProject } from '../domain/score/types.ts';
 
-  let { playbackActive = false, getPlayingNoteIds = () => [], outline, activeIndex, trills, tempoChanges, clefChanges, slurs, dynamicChanges, hairpins, glissandi, selectedNoteIds = [] }: { playbackActive?: boolean; getPlayingNoteIds?: () => readonly string[]; outline: ScoreProject['outline']; activeIndex: number; trills?: ScoreProject['trills']; tempoChanges?: ScoreProject['tempoChanges']; clefChanges?: ScoreProject['clefChanges']; dynamicChanges?: ScoreProject['dynamicChanges']; hairpins?: ScoreProject['hairpins']; slurs?: ScoreProject['slurs']; glissandi?: ScoreProject['glissandi']; selectedNoteIds?: string[] } = $props();
+  let { playbackActive = false, getPlayingNoteIds = () => [], outline, activeIndex, trills, tempoChanges, clefChanges, slurs, dynamicChanges, hairpins, glissandi, selectedNoteIds = [], animation = false }: { playbackActive?: boolean; getPlayingNoteIds?: () => readonly string[]; outline: ScoreProject['outline']; activeIndex: number; trills?: ScoreProject['trills']; tempoChanges?: ScoreProject['tempoChanges']; clefChanges?: ScoreProject['clefChanges']; dynamicChanges?: ScoreProject['dynamicChanges']; hairpins?: ScoreProject['hairpins']; slurs?: ScoreProject['slurs']; glissandi?: ScoreProject['glissandi']; selectedNoteIds?: readonly string[]; animation?: boolean } = $props();
   let host = $state<HTMLDivElement>();
   let message = $state<string | null>(null);
   let paintSelection = $state<((ids: readonly string[], color?: string) => void) | null>(null);
+  let highlight = $state.raw<{ start: number; apply: (offset: number) => void }>();
+  const prepared = $derived(animation ? PreviewMusicXml.prepare(outline) : undefined);
+  const renderIndex = $derived(prepared && activeIndex >= 0
+    ? Math.max(0, Math.min(activeIndex - 1, prepared.measures.length - 3)) : activeIndex);
+  $effect(() => {
+    if (animation && highlight) highlight.apply(activeIndex - highlight.start);
+  });
   $effect(() => {
     const painter = paintSelection;
-    if (!playbackActive) { painter?.(selectedNoteIds); return; }
+    if (!playbackActive) { painter?.(selectedNoteIds, animation ? '#e65100' : undefined); return; }
     if (!painter) return;
     const read = getPlayingNoteIds;
     let frame = 0;
@@ -20,31 +27,35 @@
   $effect(() => {
     // Capture dependencies now, but defer preparation as well as rendering.
     // Held-key edits cancel the entire pending preview calculation.
-    const target=host, score=outline, index=activeIndex, ornaments=trills,
-      tempos=tempoChanges, clefs=clefChanges, curves=slurs, dynamics=dynamicChanges, wedges=hairpins, glides=glissandi;
+    const target=host, score=outline, index=renderIndex, ornaments=trills,
+      tempos=tempoChanges, clefs=clefChanges, curves=slurs, dynamics=dynamicChanges, wedges=hairpins, glides=glissandi,
+      context=prepared, fitWindow=animation;
     paintSelection=null;
     if(!target)return;
     const controller=new AbortController();
     const timer=window.setTimeout(async()=>{
       try {
-        const document=PreviewMusicXml.create(score,index,ornaments,tempos,clefs,curves,dynamics,undefined,wedges,glides);
-        if (!document) { target.replaceChildren(); message='No measures'; return; }
-        const painter=await ScorePreviewRenderer.render(target,document,controller.signal);
+        const document=PreviewMusicXml.create(score,fitWindow ? { firstIndex: index } : index,
+          ornaments,tempos,clefs,curves,dynamics,context,wedges,glides);
+        if (!document) { target.replaceChildren(); highlight=undefined; message='No measures'; return; }
+        const display=await ScorePreviewRenderer.render(target,document,controller.signal,fitWindow);
         if(controller.signal.aborted)return;
-        paintSelection=painter??null;
+        paintSelection=display?.paintSelection??null;
+        highlight=fitWindow && display ? { start: index, apply: display.highlightMeasure } : undefined;
         message=null;
       } catch(error) {
         if(controller.signal.aborted)return;
         target.replaceChildren();
+        highlight=undefined;
         message='Score preview unavailable';
         console.error('Score preview:',error);
       }
-    },80);
+    },fitWindow ? 0 : 80);
     return ()=>{controller.abort();window.clearTimeout(timer);};
   });
 </script>
 
-<aside class="score-preview" aria-label="Score preview">
+<aside class="score-preview" class:animation aria-label="Score preview">
   <div class="preview-heading">Score preview <span>Measure {activeIndex >= 0 ? activeIndex + 1 : '—'}</span></div>
   <div class="preview-viewport">
     <div class="preview-render" bind:this={host}></div>
@@ -71,6 +82,7 @@
     pointer-events: none;
     opacity: 0.85;
   }
+  .score-preview.animation { margin: 0; }
   .preview-heading {
     display: flex;
     justify-content: space-between;
