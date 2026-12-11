@@ -1,9 +1,10 @@
 import { fingers, pointsForPose, restPose, solveFinger, specs, spreadLimits } from './fingers.ts';
 import type { Hand, Finger, Vec3, JointPose } from './fingers.ts';
-import { keys, contactRange, clearsBlackKeys, FRONT_WHITE_PAD_DEPTH } from './keyboard.ts';
+import { keys, contactRange, clearsBlackKeys, FRONT_WHITE_PAD_DEPTH, openWhiteSide } from './keyboard.ts';
 export type Contact = {finger:Finger; midiNote:number; target:Vec3; preparationHeight?:number; spreadRange?:readonly [number,number]; minimumDepth?:number};
 export type ChordPlan = {position:Vec3; contacts:Contact[]; hoverHeight?:number; idleJoints?:Partial<Record<Finger,JointPose>>};
 export const WHITE_CONTACT_BACK=0.008,WHITE_CONTACT_FRONT=0.05;
+export const OPEN_REAR_WHITE_INSET=0.005;
 const MIN_FRONT_WHITE_REACH=0.033;
 const CHORD_CACHE_LIMIT=512;
 const chordCache=new Map<string,ChordPlan>();
@@ -59,12 +60,26 @@ function findChordPlan(hand:Hand,contacts:Contact[],hover:number,travel:number):
     });
     for(const minimumDepth of [FRONT_WHITE_PAD_DEPTH,0.007]) {
       const adjusted=frontLittle(inset,minimumDepth);
-      const innerPlan=searchChord(hand,adjusted,hover,travel,true,0,true)??searchChord(hand,adjusted,hover,travel,true,0.0025,true);
+      const innerPlan=searchChord(hand,adjusted,hover,travel,true,0,'front-thumb')??searchChord(hand,adjusted,hover,travel,true,0.0025,'front-thumb');
       if(innerPlan)return innerPlan;
     }
   }
   const centered=searchChord(hand,contacts,hover,travel,wide);
   if(centered)return centered;
+  const ordered=[...contacts].sort((a,b)=>a.finger-b.finger);
+  if(ordered.length===2&&!keys[ordered[0].midiNote-keys[0].midiNote]?.black&&keys[ordered[1].midiNote-keys[0].midiNote]?.black) {
+    const [white]=ordered;
+    const open=openWhiteSide(white.midiNote);
+    if(open) {
+      // Try the open side of a white key when its front cannot be reached
+      // alongside the raised key. Keep the stroke and joint checks in place.
+      const center=keys[white.midiNote-keys[0].midiNote].target[0];
+      const rear=contacts.map(contact=>contact===white?{...contact,
+        target:[center+open*OPEN_REAR_WHITE_INSET,white.target[1],white.target[2]] as Vec3}:contact);
+      const plan=searchChord(hand,rear,hover,travel,true,0,'rear-white')??searchChord(hand,rear,hover,travel,true,0.0025,'rear-white');
+      if(plan)return plan;
+    }
+  }
 
   if(wide) {
     // On a wide chord the outer fingers can touch the inner sides of their keys.
@@ -92,7 +107,7 @@ function findChordPlan(hand:Hand,contacts:Contact[],hover:number,travel:number):
       if(lowKey?.black&&highKey?.black&&highKey.midiNote-lowKey.midiNote===12&&
         contacts.length===2&&contacts.some(contact=>contact.finger===1)&&contacts.some(contact=>contact.finger===5)) {
         // Use the front of the thumb's black key when the ordinary range cannot clear its neighbors.
-        const frontThumb=searchChord(hand,inset,hover,travel,true,0,true)??searchChord(hand,inset,hover,travel,true,0.0025,true);
+        const frontThumb=searchChord(hand,inset,hover,travel,true,0,'front-thumb')??searchChord(hand,inset,hover,travel,true,0.0025,'front-thumb');
         if(frontThumb)return frontThumb;
       }
       if(lowKey?.black&&highKey?.black&&highKey.midiNote-lowKey.midiNote===12&&
@@ -128,7 +143,7 @@ function findChordPlan(hand:Hand,contacts:Contact[],hover:number,travel:number):
 }
 
 function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,checkClearance=false,xOffset=0,
-  allowFrontThumb=false):ChordPlan|undefined {
+  contactMode?:'front-thumb'|'rear-white'):ChordPlan|undefined {
   // Canonical order makes the search independent of JSON note order. Keep the
   // caller's contact order in the returned plan for note/target correspondence.
   const ordered=[...contacts].sort((a,b)=>a.finger-b.finger);
@@ -188,9 +203,9 @@ function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,che
         const adjusted:Contact[]=[];
         for(const [index,contact] of ordered.entries()) {
           const [standardBack,standardFront]=mixed?contactRange(surfaces[index],true):[WHITE_CONTACT_BACK,WHITE_CONTACT_FRONT];
-          const frontWhite=frontWhiteDyad&&index===0;
+          const frontWhite=frontWhiteDyad&&index===0&&contactMode!=='rear-white';
           const back=Math.max(standardBack,contact.minimumDepth??standardBack,frontWhite?FRONT_WHITE_PAD_DEPTH:standardBack);
-          const front=standardFront+(allowFrontThumb&&contact.finger===1&&surfaces[index].black?0.006:0);
+          const front=standardFront+(contactMode==='front-thumb'&&contact.finger===1&&surfaces[index].black?0.006:0);
           if(back>front)break;
           const preferred=Math.max(back,Math.min(front,position[2]+rest[index][2][2]));
           const depths=flexible?Array.from({length:Math.round((front-back)*1000)+1},(_,i)=>back+i*0.001):[preferred];
@@ -201,7 +216,7 @@ function searchChord(hand:Hand,contacts:Contact[],hover:number,travel:number,che
           for(const z of depths) for(const preparationHeight of adaptive?[...new Set([hover,Math.min(hover,0.012),Math.min(hover,0.006),Math.min(hover,0.003),Math.min(hover,0.001)])]:[hover]) {
             // With adjacent white and black contacts, leave room in front of
             // the knuckle for the white finger to curl without doubling back.
-            if(frontWhiteDyad&&index===0&&contact.finger!==1&&position[2]+specs[contact.finger].z-z<MIN_FRONT_WHITE_REACH)continue;
+            if(frontWhite&&contact.finger!==1&&position[2]+specs[contact.finger].z-z<MIN_FRONT_WHITE_REACH)continue;
             const local:Vec3=[contact.target[0]-position[0],contact.target[1]-position[1]+preparationHeight,z-position[2]];
             const top=solveContact(hand,contact,local);
             if(!top)continue;

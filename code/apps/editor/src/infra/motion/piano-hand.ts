@@ -1,8 +1,8 @@
 import { Bone, Box3, Float32BufferAttribute, MathUtils, Matrix4, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3, type BufferGeometry, type Material, type Object3D } from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { fingers, MAX_FINGER_PRESS_PITCH, pointsForPose, type Finger, type Hand } from '../../domain/motion/fingers.ts';
-import { BLACK_KEY_FRONT as blackKeyFront, FRONT_WHITE_PAD_DEPTH as whitePadDepth, keys } from '../../domain/motion/keyboard.ts';
-import { isMixedLittleDyad, type Contact } from '../../domain/motion/chords.ts';
+import { BLACK_KEY_FRONT as blackKeyFront, FRONT_WHITE_PAD_DEPTH as whitePadDepth, keys, openWhiteSide } from '../../domain/motion/keyboard.ts';
+import { isMixedLittleDyad, OPEN_REAR_WHITE_INSET, type Contact } from '../../domain/motion/chords.ts';
 import { handPointWorld } from '../../domain/motion/movement.ts';
 import { HOVER, TRAVEL, type HandFrame } from '../../domain/motion/motion.ts';
 
@@ -37,11 +37,6 @@ function isRearWhiteContact(midiNote: number, target: Contact['target']) {
 
 function canUseRearWhiteContact(frame: HandFrame, index: number) {
   return isRearWhiteContact(frame.activeNotes[index].midiNote, frame.targets[index]);
-}
-
-function openWhiteSide(midi: number) {
-  const index = midi - keys[0].midiNote;
-  return Number(!!keys[index - 1]?.black) - Number(!!keys[index + 1]?.black);
 }
 
 function isRecessedOctave(contacts: readonly Contact[]) {
@@ -373,6 +368,10 @@ function createPianoHand(root: Object3D, side: Hand) {
       const key = keys.find(key => key.midiNote === pose.activeNotes[active].midiNote);
       if (key && !key.black) {
         whiteContact = 1 - hover;
+        const other = pose.activeNotes.length === 2 ? pose.activeNotes[1 - active] : undefined;
+        const inset = (pose.targets[active][0] - key.target[0]) * openWhiteSide(key.midiNote);
+        const openRear = other && other.finger > finger && keys[other.midiNote - keys[0].midiNote]?.black &&
+          pose.targets[active][2] < blackKeyFront && Math.abs(inset - OPEN_REAR_WHITE_INSET) < 1e-6;
         if (finger === 3 && (upperWhiteOctave || whiteOctaveWithInnerFifth)) {
           // An inset target gives the joint model room to span the octave.
           // Keep the fleshy pad far enough inside its own key.
@@ -420,7 +419,7 @@ function createPianoHand(root: Object3D, side: Hand) {
         const whiteDepth = behindBlackKeys ? betweenBlackKeysDepth : whitePadDepth;
         const rearAccess = finger === mixedWhiteFinger ? mixedWhiteGrip : 0;
         const contactDepth = whiteDepth + rearAccess * ((mixedDyad ? blackKeyFront + 0.0005 : -0.026) - whiteDepth);
-        pad.addScaledVector(localTowardPlayer, Math.max(0, contactDepth - depth) * whiteContact);
+        if (!openRear) pad.addScaledVector(localTowardPlayer, Math.max(0, contactDepth - depth) * whiteContact);
         if (rearAccess > 0) {
           guide.copy(right).applyQuaternion(forearmInverse);
           guide.x *= mirror;

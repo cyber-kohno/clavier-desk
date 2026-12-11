@@ -39,6 +39,22 @@ function fixture() {
   return project;
 }
 
+test('measure 78 of pray keeps a chord when key releases differ by rounding alone', () => {
+  const time = 117.21111111111111;
+  const notes = [
+    { midiNote: 68, finger: 5, duration: 0.5277777777777857 },
+    { midiNote: 65, finger: 4, duration: 0.5277777777777792 },
+    { midiNote: 61, finger: 2, duration: 0.5277777777777792 },
+  ].map(note => ({ ...note, time, hand: 'right' }));
+  const motion = generateAnimationMotion({ notes, origins: [] });
+  const [chord] = motion.groups.right;
+  assert.deepEqual(motion.notes, notes);
+  assert.equal(chord.held, undefined);
+  assert.equal(chord.plan.contacts.length, 3);
+  const frame = evaluate(motion.notes, time + 0.1).right;
+  for (const note of notes) assert.ok(keyDepth(frame, note.midiNote) > 0);
+});
+
 test('repeated chord plans preserve contact order and keep cached geometry private', () => {
   const contacts = [
     { midiNote: 60, finger: 1, target: keys.find(key => key.midiNote === 60).target },

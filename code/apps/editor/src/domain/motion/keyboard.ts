@@ -14,6 +14,10 @@ export type Key=typeof keys[number];
 const blackKey=keys.find(key=>key.black)!;
 export const BLACK_KEY_FRONT=blackKey.z+blackKey.length/2;
 export const FRONT_WHITE_PAD_DEPTH=BLACK_KEY_FRONT+0.014;
+export function openWhiteSide(midi:number) {
+  const index=midi-keys[0].midiNote;
+  return Number(!!keys[index-1]?.black)-Number(!!keys[index+1]?.black);
+}
 const blackKeys=keys.filter(key=>key.black).map(key=>({
   key,left:key.target[0]-key.width/2,right:key.target[0]+key.width/2,
 }));

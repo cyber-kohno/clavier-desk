@@ -27,6 +27,7 @@ export type MotionProgress = {
 export type ReportMotionProgress = (value:MotionProgress)=>void;
 export const TRAVEL=0.01, HOVER=0.018;
 export const APPROACH=0.12, RELEASE=0.12, MOVE=0.3;
+const CHORD_DURATION_TOLERANCE=1e-9;
 export { MIN_REATTACK_GAP_SECONDS as MIN_GAP } from '../theory/performance-timing.ts';
 import { MIN_REATTACK_GAP_SECONDS as MIN_GAP } from '../theory/performance-timing.ts';
 type Group={notes:Note[]; approach:number; release:number; plan?:ChordPlan;held?:HeldPlan;independent?:boolean;
@@ -72,7 +73,12 @@ function groupsFor(notes:Note[],report?:ReportMotionProgress,limits?:Map<Note,Co
       const separateSubstitution=gap>1e-9&&group.notes.some(note=>substitutionStarts.has(note));
       if(previous&&gap<MIN_GAP-1e-9&&!separateStrikes&&!separateSubstitution) {
         previous.notes.push(...group.notes);previous.independent=true;
-      } else merged.push({...group,independent:group.notes.some(n=>n.duration!==group.notes[0].duration||n.action==='substitute')});
+      } else {
+        // Per-pitch release calculations can differ by a floating-point residue
+        // even when the notes are meant to leave the keys together.
+        const shortest=Math.min(...group.notes.map(note=>note.duration));
+        merged.push({...group,independent:group.notes.some(n=>n.duration-shortest>CHORD_DURATION_TOLERANCE||n.action==='substitute')});
+      }
     }
     result[hand]=merged;
     const lastByFinger=new Map<number,Note>(), keyEnds=new Map<number,number>();
@@ -105,7 +111,6 @@ function groupsFor(notes:Note[],report?:ReportMotionProgress,limits?:Map<Note,Co
         const a=group.notes[i],b=group.notes[j];
         if(a.finger===b.finger)throw new Error('The same finger cannot play multiple simultaneous notes.');
         if(a.midiNote===b.midiNote)throw new Error('A chord cannot assign the same key twice to one hand.');
-        if(a.duration!==b.duration)throw new Error('This chord plan requires simultaneous release.');
         if((a.midiNote-b.midiNote)*(a.finger-b.finger)*(hand==='right'?1:-1)<0)throw new Error('Crossed finger order in a chord is not supported.');
       }
       group.plan=planChord(hand,group.notes.map(n=>({finger:n.finger,midiNote:n.midiNote,target:keys.find(k=>k.midiNote===n.midiNote)!.target})),HOVER,TRAVEL);

@@ -685,6 +685,42 @@ test('the E-flat and G dyad from measure 4 keeps both fingers on their own keys'
   rigs.dispose();
 });
 
+test('measure 31 of pray generates the E and G-sharp dyad and holds both contacts', async () => {
+  const bytes = await readFile(asset);
+  const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const rigs = createPianoHands(scene);
+  const rig = rigs.right, hand = new Group(), pivot = new Vector3(...WRIST), point = new Vector3();
+  hand.add(rig.root);
+  const { notes } = prepareMotion([
+    [0.6, 64, 1], [1.1, 73, 3], [1.1, 76, 5], [1.6, 76, 3], [1.6, 80, 5],
+  ].map(([time, midi, finger]) => ({ ...note(time, midi, finger, 'right'), duration: 0.475 })));
+  const nearby = keys.filter(key => key.midiNote >= 70 && key.midiNote <= 85);
+  let held = 0;
+  for (let sample = -12; sample <= 108; sample++) {
+    const time = 1.6 + sample * 0.005;
+    const frame = evaluate(notes, time, 'scale', 'connected', 'smooth', true).right;
+    hand.rotation.set(...frame.rotation);
+    hand.position.fromArray(frame.position).add(pivot).sub(pivot.clone().applyQuaternion(hand.quaternion));
+    const { elbow, wrist } = forearmEndpoints(frame.position, 'right', frame.forearmGuide);
+    rig.pose(frame, new Vector3(...elbow).sub(new Vector3(...wrist)), hand.quaternion);
+    hand.updateMatrixWorld(true);
+    if (keyDepth(frame, 80) > 0) {
+      held++;
+      for (const [midi, finger] of [[76, 3], [80, 5]]) {
+        assert.ok(proximalPitch(rig.root, finger) <= 50 * Math.PI / 180 + tolerance);
+        const key = keys[midi - 21];
+        const contact = rig.contacts[finger].getWorldPosition(point);
+        assert.ok(Math.abs(contact.y - (key.target[1] - keyDepth(frame, midi) * TRAVEL)) < tolerance);
+        assert.ok(Math.abs(contact.x - key.target[0]) < key.width / 2);
+        assert.ok(Math.abs(contact.z - key.z) < key.length / 2);
+      }
+    }
+    assertSkinClearsKeys(rig.root, nearby, frame, time, 0.003);
+  }
+  assert.ok(held > 0);
+  rigs.dispose();
+});
+
 test('the two white-key little-finger strikes in measure 5 stay shallow and clear of raised keys', async () => {
   const bytes = await readFile(asset);
   const { scene } = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
